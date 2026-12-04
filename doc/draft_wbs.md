@@ -78,7 +78,7 @@ class WorkItem: # 简称WI
 
 * content page # 仅仅展开这一个来讲
   * 100: understand context, role: reviewer
-  * 100: design, role: builder # 最前面的数字是 sequence_num
+  * 100: design, role: builder # 最前面的数字是 sequence_num，两个task sequence_num相同但role不同时可以同时执行
   * 200: design review, role: reviewer, is_review_wi: True
   * 300: coding, role, builder
   * 400: code review, role: reviewer, is_review_wi: True
