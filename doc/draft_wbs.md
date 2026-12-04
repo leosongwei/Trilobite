@@ -35,7 +35,7 @@ class WorkItem: # 简称WI
 
 # 典型嵌套形式
 
-* write a website
+* write a website # 每个WI的名称
   * write backend
     * database definition
     * write server
