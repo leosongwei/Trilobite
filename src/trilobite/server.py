@@ -1113,30 +1113,32 @@ def main():
     print(f"Access key saved to {token_path}")
     log_level = str(cfg.get("log_level", "WARNING")).lower()
 
-    sock_path = get_socket_path()
-    if sock_path is None:
-        # Socket path unusable (AF_UNIX length limit): TCP only, the CLI
-        # falls back to host/port as well.
-        uvicorn.run(app, host=host, port=port, access_log=False, log_level=log_level)
-        return
-    pid_path = get_pid_path()
-    try:
-        _claim_socket(sock_path, pid_path)
-    except RuntimeError as e:
-        print(f"✗ {e}", file=sys.stderr)
-        sys.exit(1)
-    print(f"CLI socket: {sock_path}")
-
     # Two listeners: TCP for browsers, the unix socket for `trilobite -t/-c`.
     uv_config = uvicorn.Config(app, host=host, port=port, access_log=False, log_level=log_level)
     server = uvicorn.Server(uv_config)
     tcp = uv_config.bind_socket()
+
+    sock_path = get_socket_path()
+    pid_path = get_pid_path()
+    try:
+        _claim_socket(sock_path, pid_path)
+    except RuntimeError as e:  # a live server owns the socket
+        tcp.close()
+        print(f"✗ {e}", file=sys.stderr)
+        sys.exit(1)
     try:
         uds = _bind_uds(sock_path)
     except OSError as e:
-        tcp.close()
-        print(f"✗ cannot create unix socket {sock_path}: {e}", file=sys.stderr)
-        sys.exit(1)
+        # No unix socket here -- path too long for sun_path, unwritable dir,
+        # unsupported platform, ... The CLI falls back to TCP as well.
+        print(f"! unix socket unavailable (socket {sock_path}: {e}); using TCP only", file=sys.stderr)
+        try:
+            server.run(sockets=[tcp])
+        finally:
+            tcp.close()
+        return
+    print(f"CLI socket: {sock_path}")
+
     # Record the owner: a later start names this pid when the socket is taken,
     # and cleanup only removes files that are still ours.
     pid_path.write_text(f"{os.getpid()}\n")

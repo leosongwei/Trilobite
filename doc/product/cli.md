@@ -69,7 +69,7 @@ trilobite -c             # CLI 续接当前目录最新的 session
 
 1. `init_config()` 加载配置（与 web 模式共用 `~/.config/trilobite/config.yaml`）。
 2. **探测本地服务器**，按顺序两组传输：
-   - unix socket：`get_socket_path()` = `<config>/trilobite.sock`（`AF_UNIX` 地址上限 108 字节，路径过长时返回 `None`，两端都退回 TCP）。
+   - unix socket：`get_socket_path()` = `<config>/trilobite.sock`（路径能否用由 OS 决定，见「服务器的监听」）。
    - TCP：`http://<config.host>:<config.port>`（通配监听地址改探 `127.0.0.1` / `::1`）。这是**回退**：兼容只监听 TCP 的旧版服务器。
    每组的探测是 `GET /api/version`（带 `Cookie: trilobite_token=<access_token.txt>`，**单次 timeout 0.6s**）。
    - 200 且返回 `version` -> 已有服务器，直接用（优先 unix socket）。
@@ -97,6 +97,8 @@ CLI 进程内不实例化 `Agent`，也不直接读写 `history.json`；会话�
 | unix socket `<config>/trilobite.sock` | CLI（`-t` / `-c`） |
 
 socket 文件权限 `0600`（同一用户才可连接；API 仍受 token 中间件保护）。服务器启动时把自身 pid 写进 `<config>/trilobite.pid`（记录 socket 归属），正常退出时在 `finally` 里删除这两个文件。`server.log` 只会出现在「服务器由 CLI fork」的场景，内容是该服务器的 stdout/stderr。
+
+路径能不能用**由 OS 说了算**，代码不预先假设（Linux 上 `sun_path` 只容 108 字节，深 `XDG_CONFIG_HOME`、目录不可写、平台不支持 `AF_UNIX` 都可能失败）：服务器直接 `bind`，失败时打印一行 `! unix socket unavailable (...)` 并退回只监听 TCP；CLI 的 socket 探测失败（连接被拒 / 路径不可用）后自动探测 `host:port`。两端都不做长度之类的预判，出一条路就走一条。
 
 ### 残留的 socket / pid 文件（关机、崩溃）
 

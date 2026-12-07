@@ -525,7 +525,7 @@ async def _repl(backend: ServerBackend, banner: str, server_line: str) -> None:
             # --- RUNNING ---
             try:
                 await backend.send(line)
-            except (httpx.HTTPError, RuntimeError) as e:
+            except (httpx.HTTPError, OSError, RuntimeError) as e:
                 _warn(f"send failed: {e}")
                 continue
             if await _running(backend, renderer):
@@ -577,7 +577,7 @@ async def _probe(client: httpx.AsyncClient, token: str | None) -> str:
     headers = {"Cookie": f"{AUTH_COOKIE}={token}"} if token else {}
     try:
         resp = await client.get("/api/version", headers=headers, timeout=0.6)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OSError):  # OSError: unusable unix socket path
         return "down"
     if resp.status_code == 401:
         return "unauthorized"
@@ -598,15 +598,15 @@ def _client_candidates(config: dict) -> list[tuple[httpx.AsyncClient, str]]:
     is still detected.
     """
     timeout = httpx.Timeout(60.0, connect=2.0)
-    candidates: list[tuple[httpx.AsyncClient, str]] = []
+    # trust_env is irrelevant on the socket: a unix socket never goes through a
+    # proxy. Whether the path is usable is the OS's call -- an unusable one
+    # (sun_path length, permissions) just fails the probe below.
     sock_path = get_socket_path()
-    if sock_path is not None:
-        # trust_env is irrelevant here: a unix socket never goes through a proxy.
-        transport = httpx.AsyncHTTPTransport(uds=str(sock_path))
-        candidates.append(
-            (httpx.AsyncClient(transport=transport, base_url=UDS_ORIGIN, timeout=timeout), f"unix:{sock_path}")
-        )
-    # TCP fallback: a server predating the socket, or a too-long socket path.
+    transport = httpx.AsyncHTTPTransport(uds=str(sock_path))
+    candidates: list[tuple[httpx.AsyncClient, str]] = [
+        (httpx.AsyncClient(transport=transport, base_url=UDS_ORIGIN, timeout=timeout), f"unix:{sock_path}")
+    ]
+    # TCP fallback: a server predating the socket, or a socket the OS refuses.
     candidates.append(
         (
             httpx.AsyncClient(base_url=_tcp_base_url(config), trust_env=False, timeout=timeout),

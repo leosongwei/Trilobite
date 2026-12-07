@@ -159,15 +159,14 @@ def get_config_dir() -> Path:
     return base / "trilobite"
 
 
-def get_socket_path() -> Path | None:
-    """Unix socket the CLI connects to (``None`` when the path is unusable).
+def get_socket_path() -> Path:
+    """Unix socket the server listens on and the CLI connects to.
 
-    ``AF_UNIX`` addresses are limited to 108 bytes (``sun_path``); a deep
-    ``XDG_CONFIG_HOME`` can blow that, in which case both the server and the
-    CLI fall back to plain TCP on ``host``/``port``.
+    Whether the path actually works is up to the OS (``sun_path`` length,
+    permissions, ...): the server tries to bind it and falls back to TCP-only
+    when that fails, and the CLI's probes fall back the same way.
     """
-    path = get_config_dir() / SOCKET_FILE
-    return path if len(str(path).encode()) < 100 else None
+    return get_config_dir() / SOCKET_FILE
 
 
 def get_pid_path() -> Path:
