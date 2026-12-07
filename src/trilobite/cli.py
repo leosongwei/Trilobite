@@ -1,12 +1,19 @@
 """Command-line interactive mode for Trilobite.
 
-A non-HTTP, bash-style REPL that drives the same ``Agent`` the web server
-uses. The CLI is a pure subscriber + renderer: it instantiates an ``Agent``,
-subscribes to its ``StreamBroker`` queue (exactly like the SSE ``/stream``
-endpoint) and renders events to the terminal. No agent / broker / tool logic
-is duplicated.
+The CLI is a client of the local Trilobite server, not a second agent host:
 
-Run via ``trilobite -c [working_dir]`` (wired up in ``server.main``).
+* the server listens on a unix socket in the config dir (``trilobite.sock``,
+  alongside its TCP listener for browsers);
+* ``trilobite -t [dir]`` creates a new session, ``trilobite -c`` continues the
+  newest session of the current directory -- both over that socket;
+* when nothing answers, the CLI forks a detached server process and waits for
+  it (the server then keeps running for later CLI / browser sessions).
+
+Every run is one SSE subscription (``GET /stream``, the exact stream the web UI
+consumes) plus one ``POST /message``; permission decisions and Ctrl+C go back
+as ``POST /permission`` / ``POST /cancel``. Sessions therefore live in one
+place only: the CLI and the browser share the same agent, the same in-flight
+run and the same history.
 """
 
 import asyncio
@@ -14,18 +21,25 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
-import uuid
 from pathlib import Path
+
+import httpx
 
 try:
     import readline  # noqa: F401  enables line editing (arrows/backspace/history) for input()
 except ImportError:  # non-readline platforms (e.g. Windows)
     pass
 
-from src.trilobite.agent import Agent
-from src.trilobite.config import get_default_model_name, get_sessions_dir, init_config
+from src.trilobite.config import (
+    AUTH_COOKIE,
+    TOKEN_FILE,
+    get_config_dir,
+    get_socket_path,
+    init_config,
+)
 from src.trilobite.version import get_version
 
 
@@ -134,6 +148,18 @@ def _usage_text(token_count: int, max_tokens: int) -> str:
     return "Tokens: -"
 
 
+def _fmt_time(ts) -> str:
+    try:
+        return time.strftime("%m-%d %H:%M:%S", time.localtime(float(ts)))
+    except (TypeError, ValueError, OSError):
+        return "-"
+
+
+def _warn(text: str) -> None:
+    sys.stdout.write(_red(f"✗ {text}\n"))
+    sys.stdout.flush()
+
+
 # --- renderer ----------------------------------------------------------------
 
 class Renderer:
@@ -193,16 +219,21 @@ class Renderer:
             self._last_stream = None
         elif t == "compact":
             self.block(_dim("── context compacted ──\n"))
+        elif t == "sleep_start":
+            self._last_stream = None
+            self.block(_dim(f"── sleeping until {_fmt_time(ev.get('until'))} ──\n"))
+        elif t == "sleep_end":
+            self.block(_dim("── sleep ended ──\n"))
         elif t == "subagents":
             self.ensure_newline()
             for child in ev.get("children", []):
                 desc = child.get("description") or child.get("session", "")
                 self._subagent_desc[child.get("session", "")] = desc
-                self.write(_dim(f"agent: {desc} 启动\n"))
+                self.write(_dim(f"agent: {desc} started\n"))
         elif t == "subagent_state":
             sess = ev.get("session", "")
             desc = self._subagent_desc.get(sess, sess)
-            self.block(_dim(f"agent: {desc} 退出 ({ev.get('state', '')})\n"))
+            self.block(_dim(f"agent: {desc} exited ({ev.get('state', '')})\n"))
         elif t == "cancelled":
             self.block(_dim("── cancelled ──\n"))
         elif t == "interrupted":
@@ -244,25 +275,120 @@ class Renderer:
                 self.write(_dim(f"{_line_no(row.get('new') or row.get('old'))}   {text}\n"))
 
 
+# --- session backend ---------------------------------------------------------
+# The REPL only talks to this small surface: a queue of broker events (exactly
+# what an SSE subscriber receives) plus ways to send input, cancel, answer a
+# permission prompt and clean up.
+
+class ServerBackend:
+    """Drives a session on the local server over HTTP + SSE.
+
+    Each turn opens its own SSE subscription: the broker replays the current
+    run's buffered events to a fresh subscriber, so subscribing and starting the
+    run cannot race, and no stale events accumulate while the CLI sits at the
+    prompt.
+    """
+
+    #: Reconnect attempts when the SSE stream breaks mid-run.
+    RECONNECT_TRIES = 3
+
+    def __init__(self, client: httpx.AsyncClient, session_id: str) -> None:
+        self._client = client
+        self.session_id = session_id
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self._stream: asyncio.Task | None = None
+
+    def _url(self, path: str) -> str:
+        return f"/api/sessions/{self.session_id}{path}"
+
+    async def send(self, text: str) -> None:
+        await self._open_stream()
+        resp = await self._client.post(self._url("/message"), json={"message": text})
+        resp.raise_for_status()
+
+    def cancel(self) -> None:
+        # Called from the SIGINT loop handler, so this must stay sync: hand the
+        # HTTP round-trip to the loop as a task.
+        try:
+            asyncio.get_running_loop().create_task(self._post("/cancel"))
+        except RuntimeError:  # no running loop (should not happen in the REPL)
+            pass
+
+    async def resolve_permission(self, approved: bool) -> None:
+        await self._post("/permission", json_body={"approved": approved})
+
+    async def _post(self, path: str, json_body: dict | None = None) -> None:
+        try:
+            resp = await self._client.post(self._url(path), json=json_body or {})
+            resp.raise_for_status()
+        except httpx.HTTPError as e:
+            _warn(f"{path} request failed: {e}")
+
+    async def _open_stream(self) -> None:
+        if self._stream is not None and not self._stream.done():
+            self._stream.cancel()
+        self.queue = asyncio.Queue()
+        first: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._stream = asyncio.create_task(self._pump(self.queue, first))
+        try:
+            await asyncio.wait_for(first, timeout=15)
+        except asyncio.TimeoutError:
+            self._stream.cancel()
+            raise RuntimeError("timed out subscribing to the session stream (server not responding)") from None
+
+    async def _pump(self, queue: asyncio.Queue, first: asyncio.Future) -> None:
+        attempts = 0
+        while True:
+            try:
+                async with self._client.stream("GET", self._url("/stream")) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue  # ": keepalive" comments and blanks
+                        ev = json.loads(line[len("data: "):])
+                        if not first.done():
+                            first.set_result(None)
+                        await queue.put(ev)
+                        if ev.get("type") in _TERMINAL:
+                            return
+                    raise httpx.RemoteProtocolError("stream closed")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 -- any transport error is retried
+                if not first.done():
+                    first.set_exception(e)
+                    return
+                attempts += 1
+                if attempts > self.RECONNECT_TRIES:
+                    await queue.put({"type": "error", "text": f"lost connection to the server: {e}"})
+                    return
+                await queue.put({"type": "status", "text": "connection lost, reconnecting…"})
+                await asyncio.sleep(0.5)
+
+    async def aclose(self) -> None:
+        if self._stream is not None and not self._stream.done():
+            self._stream.cancel()
+            try:
+                await self._stream
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+
+
 # --- interactive prompts (permission) ----------------------------------------
 
-def _resolve(ev: dict, agent: Agent, approved: bool) -> None:
-    agent.resolve_permission(approved)
-
-
-async def _handle_interactive(agent: Agent, ev: dict, renderer: Renderer) -> str:
+async def _handle_interactive(backend: ServerBackend, ev: dict, renderer: Renderer) -> str:
     """Prompt for a y/n answer to a permission request.
 
     The agent is blocked on its resolution event during this call, so no other
     output streams compete for the terminal. Returns "exit" if stdin hit EOF
     (caller cancels + exits the CLI), "continue" otherwise.
 
-    RUNNING keeps ``loop.add_signal_handler(SIGINT, agent.cancel)`` active, but
-    that handler swallows Ctrl+C during a blocking ``input()``: readline defers
-    to the installed Python signal handler, which only schedules a loop callback
-    that cannot run while input() has the loop parked. So we drop the loop
-    handler for the prompt (restoring Python's default SIGINT -> KeyboardInterrupt),
-    then re-install it afterwards.
+    RUNNING keeps ``loop.add_signal_handler(SIGINT, backend.cancel)`` active,
+    but that handler swallows Ctrl+C during a blocking ``input()``: readline
+    defers to the installed Python signal handler, which only schedules a loop
+    callback that cannot run while input() has the loop parked. So we drop the
+    loop handler for the prompt (restoring Python's default SIGINT ->
+    KeyboardInterrupt), then re-install it afterwards.
     """
     loop = asyncio.get_running_loop()
     try:
@@ -271,8 +397,7 @@ async def _handle_interactive(agent: Agent, ev: dict, renderer: Renderer) -> str
         pass
 
     renderer.ensure_newline()
-    t = ev.get("type")
-    if t == "permission_request":
+    if ev.get("type") == "permission_request":
         sys.stdout.write(_yellow(f"⚠ {ev.get('message', '')}\n"))
         sys.stdout.write(_dim(f"   path: {ev.get('path', '')}   tool: {ev.get('tool', '')}\n"))
     else:  # subagent_permission_request
@@ -283,29 +408,30 @@ async def _handle_interactive(agent: Agent, ev: dict, renderer: Renderer) -> str
                 f"   path: {ev.get('path', '')}   tool: {ev.get('tool', '')}\n"
             )
         )
+    sys.stdout.flush()
 
     result = "continue"
     try:
-        line = input(_rl_wrap(_yellow("允许? [y/N] ")))
+        line = input(_rl_wrap(_yellow("Allow? [y/N] ")))
     except EOFError:  # Ctrl+D: deny, then exit
         sys.stdout.write("\n")
         sys.stdout.flush()
         renderer.at_line_start = True
-        _resolve(ev, agent, False)
+        await backend.resolve_permission(False)
         result = "exit"
     except KeyboardInterrupt:  # Ctrl+C: cancel the run, drop back to IDLE
         sys.stdout.write("\n")
         sys.stdout.flush()
         renderer.at_line_start = True
-        agent.cancel()  # the permission wait breaks via CancelledError
+        backend.cancel()  # the permission wait breaks via CancelledError
     else:
         approved = line.strip().lower() in ("y", "yes")
         # Enter already moved the cursor to a new line.
         renderer.at_line_start = True
-        _resolve(ev, agent, approved)
+        await backend.resolve_permission(approved)
     finally:
         try:
-            loop.add_signal_handler(signal.SIGINT, agent.cancel)
+            loop.add_signal_handler(signal.SIGINT, backend.cancel)
         except (NotImplementedError, RuntimeError):
             pass
     return result
@@ -313,8 +439,8 @@ async def _handle_interactive(agent: Agent, ev: dict, renderer: Renderer) -> str
 
 # --- REPL states -------------------------------------------------------------
 
-async def _running(agent: Agent, queue: asyncio.Queue, renderer: Renderer) -> bool:
-    """Consume broker events until the run ends.
+async def _running(backend: ServerBackend, renderer: Renderer) -> bool:
+    """Consume events until the run ends.
 
     SIGINT cancels the run via a loop signal handler and surfaces as a
     ``cancelled`` terminal event. There is no steering and no stdin read while
@@ -323,18 +449,18 @@ async def _running(agent: Agent, queue: asyncio.Queue, renderer: Renderer) -> bo
     """
     loop = asyncio.get_running_loop()
     try:
-        loop.add_signal_handler(signal.SIGINT, agent.cancel)
+        loop.add_signal_handler(signal.SIGINT, backend.cancel)
     except (NotImplementedError, RuntimeError):
         pass
 
     should_exit = False
     try:
         while True:
-            ev = await queue.get()
+            ev = await backend.queue.get()
             t = ev.get("type")
             if t in _INTERACTIVE:
-                if await _handle_interactive(agent, ev, renderer) == "exit":
-                    agent.cancel()
+                if await _handle_interactive(backend, ev, renderer) == "exit":
+                    backend.cancel()
                     should_exit = True
             else:
                 renderer.render(ev)
@@ -348,147 +474,19 @@ async def _running(agent: Agent, queue: asyncio.Queue, renderer: Renderer) -> bo
     return should_exit
 
 
-# --- entry point -------------------------------------------------------------
-
-def _write_session_json(session_dir: Path, info: dict) -> None:
-    (session_dir / "session.json").write_text(json.dumps(info, indent=2, ensure_ascii=False))
-
-
-def _create_session(working_dir: str, config: dict) -> tuple[Path, dict]:
-    """Create a new session dir + session.json, mirroring POST /api/sessions."""
-    working_dir = str(Path(working_dir).resolve())
-    name = os.path.basename(working_dir) or "cli"
-    session_dir = get_sessions_dir() / uuid.uuid4().hex
-    session_dir.mkdir(parents=True, exist_ok=True)
-    now = time.time()
-    info = {
-        "name": name,
-        "working_dir": working_dir,
-        "additional_dirs": [],
-        "created_at": now,
-        "model": get_default_model_name(config),
-    }
-    _write_session_json(session_dir, info)
-    return session_dir, info
-
-
-def _find_latest_session(cwd: Path) -> tuple[Path | None, dict | None]:
-    """Most recently saved *main* session whose working_dir resolves to ``cwd``.
-
-    "Latest" is judged by ``history.json``'s mtime (the last time history was
-    saved), so activity in either web or CLI is reflected automatically.
-    Subagent sessions (``subagent_type`` set) are skipped; only top-level
-    sessions are continuable from the CLI.
-    """
-    target = cwd.resolve()
-    best_dir: Path | None = None
-    best_info: dict | None = None
-    best_ts = -1.0
-    for d in get_sessions_dir().iterdir():
-        sj = d / "session.json"
-        if not sj.is_file():
-            continue
-        try:
-            info = json.loads(sj.read_text())
-        except (json.JSONDecodeError, OSError):
-            continue
-        if info.get("subagent_type"):  # skip subagent sessions
-            continue
-        wd = info.get("working_dir")
-        # Only absolute paths can be reliably matched to a cwd; a relative
-        # working_dir would resolve against the *current* cwd and match wrongly.
-        if not wd or not Path(wd).is_absolute():
-            continue
-        try:
-            if Path(wd).resolve() != target:
-                continue
-        except OSError:
-            continue
-        # Last save time; fall back to created_at for never-messaged sessions.
-        hist = d / "history.json"
-        try:
-            ts = hist.stat().st_mtime if hist.is_file() else (info.get("created_at") or 0)
-        except OSError:
-            ts = info.get("created_at") or 0
-        if ts > best_ts:
-            best_ts = ts
-            best_dir = d
-            best_info = info
-    return best_dir, best_info
-
-
-async def _make_agent(
-    config: dict, session_dir: Path, info: dict, *, resume: bool
-) -> tuple[Agent, asyncio.Queue]:
-    """Instantiate an Agent over a session dir and subscribe to its broker.
-
-    On resume the Agent loads the existing history.json; ``session_id`` is
-    reused and persisted additional_dirs are restored.
-    """
-    registry: dict[str, Agent] = {}
-    agent = Agent(
-        name=session_dir.name,
-        working_dir=info["working_dir"],
-        session_dir=session_dir,
-        config=config,
-        session_id=info.get("session_id"),
-        registry=registry,
-        model_name=info.get("model"),
-        mode=info.get("mode"),
-    )
-    registry[agent.name] = agent
-    if info.get("model") != agent._model_name:
-        # The stored choice no longer names a configured model; persist the
-        # default the agent fell back to.
-        info["model"] = agent._model_name
-        _write_session_json(session_dir, info)
-    if resume:
-        if info.get("additional_dirs"):
-            agent.set_additional_dirs(info["additional_dirs"])
-        agent.restore_persisted_tokens(info)
-    queue, _snapshot = await agent.attach_subscriber()
-    return agent, queue
-
-
-async def run_cli(working_dir: str | None, resume: bool) -> None:
-    config = init_config()
-
-    if resume:
-        cwd = Path.cwd()
-        session_dir, info = _find_latest_session(cwd)
-        if session_dir is None:
-            sys.stdout.write(_dim(f"# {cwd} 无历史 session，新建\n"))
-            sys.stdout.flush()
-            session_dir, info = _create_session(str(cwd), config)
-            agent, queue = await _make_agent(config, session_dir, info, resume=False)
-            info["session_id"] = agent.session_id
-            _write_session_json(session_dir, info)
-            banner = f"# trilobite cli · {info['working_dir']}"
-        else:
-            agent, queue = await _make_agent(config, session_dir, info, resume=True)
-            banner = f"# resumed · {info.get('name', session_dir.name)} · {info.get('working_dir', cwd)}"
-    else:
-        session_dir, info = _create_session(working_dir, config)
-        agent, queue = await _make_agent(config, session_dir, info, resume=False)
-        info["session_id"] = agent.session_id
-        _write_session_json(session_dir, info)
-        banner = f"# trilobite cli · {info['working_dir']}"
-
-    await _repl(agent, queue, banner)
-
-
-async def _repl(agent: Agent, queue: asyncio.Queue, banner: str) -> None:
+async def _repl(backend: ServerBackend, banner: str, server_line: str) -> None:
     # asyncio.run installs a SIGINT handler that cancels the main task -- useless
     # while blocked in a synchronous input(), since the cancel can't land until
     # input() returns and Ctrl+C is simply swallowed. Switch to Python's default
     # handler so Ctrl+C raises KeyboardInterrupt out of input(). RUNNING
-    # temporarily installs a loop-level handler (agent.cancel) and restores this
-    # default on exit.
+    # temporarily installs a loop-level handler (backend.cancel) and restores
+    # this default on exit.
     signal.signal(signal.SIGINT, signal.default_int_handler)
 
     renderer = Renderer()
     sys.stdout.write(f"Trilobite {get_version()}\n")
-    sys.stdout.write(_dim(f"{banner} · Ctrl+C 中断 / /exit 退出\n"))
+    sys.stdout.write(_dim(f"{server_line}\n"))
+    sys.stdout.write(_dim(f"{banner} · Ctrl+C interrupts / /exit quits\n"))
     sys.stdout.flush()
     renderer.at_line_start = True
 
@@ -510,7 +508,7 @@ async def _repl(agent: Agent, queue: asyncio.Queue, banner: str) -> None:
             if stripped in ("/exit", "/quit"):
                 break
             if stripped == "/stop":
-                sys.stdout.write(_dim("（未运行）\n"))
+                sys.stdout.write(_dim("(not running)\n"))
                 sys.stdout.flush()
                 renderer.at_line_start = True
                 continue
@@ -525,9 +523,256 @@ async def _repl(agent: Agent, queue: asyncio.Queue, banner: str) -> None:
             renderer.at_line_start = True
 
             # --- RUNNING ---
-            await agent.start(line)
-            if await _running(agent, queue, renderer):
+            try:
+                await backend.send(line)
+            except (httpx.HTTPError, OSError, RuntimeError) as e:
+                _warn(f"send failed: {e}")
+                continue
+            if await _running(backend, renderer):
                 break
     finally:
-        agent.detach_subscriber(queue)
-        await agent.aclose()
+        await backend.aclose()
+
+
+# --- local server connection -------------------------------------------------
+
+#: Seconds to wait for a forked server to accept requests.
+SERVER_START_TIMEOUT = 20.0
+
+#: Placeholder origin for requests over the unix socket (httpcore dials the
+#: socket and ignores host/port; the URL still needs an absolute form).
+UDS_ORIGIN = "http://localhost"
+
+
+def _server_log_path() -> Path:
+    return get_config_dir() / "server.log"
+
+
+def _tcp_base_url(config: dict) -> str:
+    """HTTP origin of the TCP listener (browsers; CLI fallback).
+
+    A wildcard bind address is not connectable, so probe loopback instead.
+    """
+    host = str(config.get("host", "127.0.0.1")).strip()
+    if host in ("", "0.0.0.0", "*"):
+        host = "127.0.0.1"
+    elif host == "::":
+        host = "::1"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"  # IPv6 literal
+    return f"http://{host}:{int(config['port'])}"
+
+
+def _read_token() -> str | None:
+    """Access token persisted by the server (``access_token.txt``)."""
+    try:
+        token = (get_config_dir() / TOKEN_FILE).read_text().strip()
+    except OSError:
+        return None
+    return token or None
+
+
+async def _probe(client: httpx.AsyncClient, token: str | None) -> str:
+    """Classify what answers on this transport: up / unauthorized / down / foreign."""
+    headers = {"Cookie": f"{AUTH_COOKIE}={token}"} if token else {}
+    try:
+        resp = await client.get("/api/version", headers=headers, timeout=0.6)
+    except (httpx.HTTPError, OSError):  # OSError: unusable unix socket path
+        return "down"
+    if resp.status_code == 401:
+        return "unauthorized"
+    if resp.status_code != 200:
+        return "foreign"
+    try:
+        if "version" not in resp.json():
+            return "foreign"
+    except ValueError:
+        return "foreign"
+    return "up"
+
+
+def _client_candidates(config: dict) -> list[tuple[httpx.AsyncClient, str]]:
+    """Clients for the local server, in preference order (unix socket first).
+
+    timeout: margins over the server's 15s SSE keepalive, so a dead connection
+    is still detected.
+    """
+    timeout = httpx.Timeout(60.0, connect=2.0)
+    # trust_env is irrelevant on the socket: a unix socket never goes through a
+    # proxy. Whether the path is usable is the OS's call -- an unusable one
+    # (sun_path length, permissions) just fails the probe below.
+    sock_path = get_socket_path()
+    transport = httpx.AsyncHTTPTransport(uds=str(sock_path))
+    candidates: list[tuple[httpx.AsyncClient, str]] = [
+        (httpx.AsyncClient(transport=transport, base_url=UDS_ORIGIN, timeout=timeout), f"unix:{sock_path}")
+    ]
+    # TCP fallback: a server predating the socket, or a socket the OS refuses.
+    candidates.append(
+        (
+            httpx.AsyncClient(base_url=_tcp_base_url(config), trust_env=False, timeout=timeout),
+            _tcp_base_url(config),
+        )
+    )
+    return candidates
+
+
+async def _close_others(
+    candidates: list[tuple[httpx.AsyncClient, str]], keep: httpx.AsyncClient | None
+) -> None:
+    for client, _label in candidates:
+        if client is not keep:
+            await client.aclose()
+
+
+def _spawn_server() -> subprocess.Popen:
+    """Fork a detached server process: survives the CLI exiting, owns the socket."""
+    log_path = _server_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    # ``python -m src.trilobite.server`` resolves the package from the parent of
+    # ``src`` (repo root in dev, site-packages when installed).
+    root = str(Path(__file__).resolve().parents[2])
+    env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    log = open(log_path, "ab", buffering=0)
+    try:
+        return subprocess.Popen(
+            [sys.executable, "-m", "src.trilobite.server"],
+            cwd=str(Path.home()),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,  # detach: Ctrl+C / CLI exit must not kill it
+        )
+    finally:
+        log.close()
+
+
+def _log_tail(lines: int = 15) -> str:
+    try:
+        text = _server_log_path().read_text(errors="replace")
+    except OSError:
+        return ""
+    return "\n".join(text.splitlines()[-lines:])
+
+
+def _occupied_error(states: list[tuple[str, str]]) -> str | None:
+    """Explain an endpoint that answers but is not a usable server, if any."""
+    for label, state in states:
+        if state == "unauthorized":
+            return (
+                f"{label} is a Trilobite server but the access token does not match"
+                f" ({get_config_dir() / TOKEN_FILE})"
+            )
+    for label, state in states:
+        if state == "foreign":
+            return f"{label} is in use by another program"
+    return None
+
+
+async def _ensure_server(config: dict) -> tuple[httpx.AsyncClient, str, bool]:
+    """Return ``(client, endpoint_label, spawned)`` for a reachable local server."""
+    candidates = _client_candidates(config)
+    states: list[tuple[str, str]] = []
+    for client, label in candidates:
+        state = await _probe(client, _read_token())
+        if state == "up":
+            await _close_others(candidates, client)
+            return client, label, False
+        states.append((label, state))
+    message = _occupied_error(states)
+    if message is not None:
+        await _close_others(candidates, None)
+        raise RuntimeError(message)
+
+    proc = _spawn_server()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SERVER_START_TIMEOUT
+    while loop.time() < deadline:
+        for client, label in candidates:
+            if await _probe(client, _read_token()) == "up":
+                await _close_others(candidates, client)
+                return client, label, True
+        if proc.poll() is not None:
+            await _close_others(candidates, None)
+            raise RuntimeError(f"failed to start the server (see {_server_log_path()})\n{_log_tail()}")
+        await asyncio.sleep(0.05)  # short: a cold start must still feel instant
+    await _close_others(candidates, None)
+    raise RuntimeError(
+        f"timed out waiting for the server ({SERVER_START_TIMEOUT:.0f}s, see {_server_log_path()})"
+    )
+
+
+async def _latest_session(
+    client: httpx.AsyncClient, cwd: Path
+) -> tuple[str, dict] | None:
+    """Newest main session of ``cwd`` on the server."""
+    target = cwd.resolve()
+    resp = await client.get("/api/sessions")
+    resp.raise_for_status()
+    best: dict | None = None
+    for info in resp.json():
+        if info.get("subagent_type") or info.get("mode") in ("chat", "group"):
+            continue
+        wd = info.get("working_dir")
+        # Only absolute paths can be reliably matched to a cwd; a relative
+        # working_dir would resolve against the server's cwd and match wrongly.
+        if not wd or not Path(wd).is_absolute():
+            continue
+        try:
+            if Path(wd).resolve() != target:
+                continue
+        except OSError:
+            continue
+        # ``updated_at`` is history.json's mtime, falling back to created_at.
+        if best is None or (info.get("updated_at") or 0) > (best.get("updated_at") or 0):
+            best = info
+    if best is None:
+        return None
+    return best["id"], best
+
+
+async def _create_session(client: httpx.AsyncClient, working_dir: str) -> str:
+    """Create a session on the server (same endpoint the web UI uses)."""
+    path = Path(working_dir).resolve()
+    resp = await client.post(
+        "/api/sessions", json={"name": path.name or "cli", "working_dir": str(path)}
+    )
+    resp.raise_for_status()
+    return resp.json()["id"]
+
+
+# --- entry point -------------------------------------------------------------
+
+async def run_cli(working_dir: str | None, resume: bool) -> None:
+    """``-t`` (new session) and ``-c`` (continue cwd's newest) over the local server."""
+    config = init_config()
+    client, endpoint, spawned = await _ensure_server(config)
+    try:
+        token = _read_token() or ""
+        # Every later request (sessions, message, permission, cancel, stream)
+        # authenticates with the same cookie the browser gets at login.
+        client.headers["Cookie"] = f"{AUTH_COOKIE}={token}"
+        if spawned:
+            sys.stdout.write(_dim(f"# started server in background (log {_server_log_path()})\n"))
+            sys.stdout.write(_dim(f"# web UI: {_tcp_base_url(config)}/?token={token}\n"))
+
+        if resume:
+            cwd = Path.cwd()
+            found = await _latest_session(client, cwd)
+            if found is None:
+                session_id = await _create_session(client, str(cwd))
+                sys.stdout.write(_dim(f"# no session for {cwd}, creating one\n"))
+                banner = f"# trilobite cli · {cwd}"
+            else:
+                session_id, info = found
+                banner = f"# resumed · {info.get('name', session_id)} · {info.get('working_dir', cwd)}"
+        else:
+            cwd = Path(working_dir or Path.cwd())
+            session_id = await _create_session(client, str(cwd))
+            banner = f"# trilobite cli · {cwd}"
+        sys.stdout.flush()
+
+        await _repl(ServerBackend(client, session_id), banner, server_line=f"# server {endpoint}")
+    finally:
+        await client.aclose()

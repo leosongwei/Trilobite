@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trilobite-code"
-version = "1.4.12"
+version = "1.4.13"
 description = "Add your description here"
 readme = "README.md"
 license = "MIT"
@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.scripts]
-trilobite = "src.trilobite.server:main"
+trilobite = "src.trilobite.main:main"
 
 [tool.uv.sources]
 trilobite-code = { workspace = true }

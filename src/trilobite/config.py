@@ -8,6 +8,16 @@ import yaml
 DEFAULT_MAX_CONTEXT_TOKENS = 1_048_576
 DEFAULT_MAX_TOKENS = 65_536
 
+# Access token (web server auth). The token itself lives in the config dir;
+# the CLI sends it as the same cookie the browser exchanges at login.
+TOKEN_FILE = "access_token.txt"
+AUTH_COOKIE = "trilobite_token"
+
+#: Unix socket the server listens on and the CLI connects to (see get_socket_path),
+#: plus the pid file naming the server that owns it.
+SOCKET_FILE = "trilobite.sock"
+PID_FILE = "trilobite.pid"
+
 # Per-model defaults (used when a ``models`` entry omits a field).
 DEFAULT_MODEL_MAX_CONTEXT = 400_000
 DEFAULT_MODEL_MAX_TOKENS = 65_536
@@ -147,6 +157,21 @@ def get_config_dir() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
     return base / "trilobite"
+
+
+def get_socket_path() -> Path:
+    """Unix socket the server listens on and the CLI connects to.
+
+    Whether the path actually works is up to the OS (``sun_path`` length,
+    permissions, ...): the server tries to bind it and falls back to TCP-only
+    when that fails, and the CLI's probes fall back the same way.
+    """
+    return get_config_dir() / SOCKET_FILE
+
+
+def get_pid_path() -> Path:
+    """Pid file of the server owning the unix socket (stale detection)."""
+    return get_config_dir() / PID_FILE
 
 
 def init_config() -> dict:
