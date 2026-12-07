@@ -11,6 +11,8 @@ Access key saved to ~/.config/trilobite/access_token.txt
 
 监听地址与端口由 config.yaml 的 `host`/`port` 配置，默认 `127.0.0.1:2345`（仅本机可访问）；需要局域网访问时把 `host` 设为 `0.0.0.0`（仍受 token 保护）。banner 链接展示配置的监听地址与端口。
 
+服务器同时在配置目录监听一个 **unix socket**（`~/.config/trilobite/trilobite.sock`，权限 `0600`，只能同一用户连接），供 CLI（`trilobite -t` / `-c`）使用，banner 里以一行 `CLI socket: <路径>` 呈现。两个监听共用同一个 FastAPI 应用与中间件，接口完全一致。
+
 `Trilobite <version>` 版本横幅与 CLI 模式共用 `src/trilobite/version.py` 的 `get_version()`（读 `importlib.metadata` 的 `trilobite-code` 包版本）。
 
 ## 认证流程
@@ -31,5 +33,5 @@ Access key saved to ~/.config/trilobite/access_token.txt
 ## 其他
 
 - token 持久化在 `access_token.txt`，重启后不变，已派发的 cookie 继续有效；删除该文件即可重置 token。
-- CLI 模式（`-t`/`-c`）不走网络，不生成 token。
+- CLI（`-t` / `-c`）是本地服务器的客户端：连的是配置目录下的 unix socket（`trilobite.sock`，权限 `0600`，天然只允许同一用户），请求仍带 `Cookie: trilobite_token=<access_token.txt>`（与本机浏览器登录后拿到的 cookie 同源，token 从配置目录读取，不经过 UI）。本机没有服务器时它会 fork 一个，服务器照常生成 / 复用 token。CLI 只在 unix socket 不可用（路径超长）时回退到 TCP。
 - 明文 HTTP 传输；如需加密请在外部套 HTTPS 反向代理（此时 `host` 配 `127.0.0.1` 即可，代理负责转发与 TLS 终止）。

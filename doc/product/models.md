@@ -39,7 +39,7 @@ default_vl_model: ""                    # 预留字段，暂未使用
 
 - 每个 session 的 `session.json` 持久化 `model` 字段（当前选择的模型 name）：主 session 新建时写入默认模型，subagent 派生时写入父 session 当前模型。字段缺失（旧版 session）时一律回退默认模型。重启/重连后按该字段恢复。
 - 该字段指向的模型若在 `models` 列表中已不存在（配置改动后 name 被改名或删除），session 不会因此报错：加载时用默认模型顶替，并把纠正后的 name 写回 `session.json`（`resolve_model_name`），侧边栏/信息接口展示的始终是实际生效的模型。
-- CLI 模式：`-t` 新建 session 使用默认模型，`-c` 续接时恢复 session 已保存的模型（失效时同样回退默认模型并写回）。
+- CLI 模式：`-t` 新建 session 使用默认模型；`-c` 续接时模型由服务器加载 session 时恢复（失效时同样回退默认模型并写回）。
 
 ### UI
 

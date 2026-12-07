@@ -8,6 +8,14 @@ import yaml
 DEFAULT_MAX_CONTEXT_TOKENS = 1_048_576
 DEFAULT_MAX_TOKENS = 65_536
 
+# Access token (web server auth). The token itself lives in the config dir;
+# the CLI sends it as the same cookie the browser exchanges at login.
+TOKEN_FILE = "access_token.txt"
+AUTH_COOKIE = "trilobite_token"
+
+#: Unix socket the server listens on and the CLI connects to (see get_socket_path).
+SOCKET_FILE = "trilobite.sock"
+
 # Per-model defaults (used when a ``models`` entry omits a field).
 DEFAULT_MODEL_MAX_CONTEXT = 400_000
 DEFAULT_MODEL_MAX_TOKENS = 65_536
@@ -147,6 +155,17 @@ def get_config_dir() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
     return base / "trilobite"
+
+
+def get_socket_path() -> Path | None:
+    """Unix socket the CLI connects to (``None`` when the path is unusable).
+
+    ``AF_UNIX`` addresses are limited to 108 bytes (``sun_path``); a deep
+    ``XDG_CONFIG_HOME`` can blow that, in which case both the server and the
+    CLI fall back to plain TCP on ``host``/``port``.
+    """
+    path = get_config_dir() / SOCKET_FILE
+    return path if len(str(path).encode()) < 100 else None
 
 
 def init_config() -> dict:

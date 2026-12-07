@@ -80,7 +80,7 @@ per-session 事件总线，维护：
 
 * `token_count` -- 上次 API 报告的真实 token 数，压缩判定唯一依据。
 
-压缩重建后计数归零时同样落盘。会话冷加载（web 的 `_get_or_create_agent`、CLI resume）调用 `restore_persisted_tokens` 恢复：
+压缩重建后计数归零时同样落盘。会话冷加载（web 与 CLI 共用的 `_get_or_create_agent`）调用 `restore_persisted_tokens` 恢复：
 
 * 切到某个 session 时，SSE `init` 快照即携带磁盘上的 token 计数，底部显示条直接呈现当前 context 长度，无需等下一次 API 调用。
 

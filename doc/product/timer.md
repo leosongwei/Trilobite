@@ -49,7 +49,7 @@
 ### 错误路径
 
 - 解析失败 / 时间在过去 / 距今 <5s / 超过 365 天 / 缺参数：返回 `Error: …` 文本结果（含当前本地时间），不挂起，模型可立即重试。
-- 服务未注入 TimerService（CLI 模式）：返回 `Error: sleep_until is only available for server sessions.`
+- 服务未注入 TimerService（如派生出的 subagent）：返回 `Error: sleep_until is only available for server sessions.`
 
 ## 三、挂起与唤醒机制
 
@@ -105,9 +105,9 @@
 
 延迟结果不持久化：恢复实例上定位未应答的 `sleep_until` 调用靠**扫描历史**（最后一条带未应答 sleep 调用的 `ModelMessage`），不依赖任何内存状态。交付时把结果插入既有 `ToolResults` 条目——若该轮已被回滚截除，扫描自然落空，静默返回。防重复交付：只有未应答的调用会补结果；硬取消路径补写的 `[interrupted]` 使唤醒扫描落空。
 
-### CLI 不支持
+### CLI
 
-CLI 的 IDLE 循环阻塞在同步 `input()`（事件循环停摆），tick 无法及时触发。CLI 模式创建的 Agent 不注入 TimerService，`sleep_until` 调用返回错误文本。
+CLI 的会话都跑在本地服务器里（`-t` / `-c` 都是服务器的客户端），`sleep_until` 照常可用：CLI 渲染 `sleep_start` / `sleep_end` 横幅（`── 休眠至 <时间> ──` / `── 睡眠结束 ──`），本轮 run 结束即回到提示符；会话睡眠期间与唤醒后的 run 不在终端展示（CLI 每轮 run 一条 SSE 订阅，见 `cli.md`），唤醒后的输出到 web 端查看。
 
 ## 四、蓝点与前端
 
@@ -136,7 +136,7 @@ CLI 的 IDLE 循环阻塞在同步 `input()`（事件循环停摆），tick 无�
 ## 七、Non-goals
 
 - ❌ 周期性调度（cron 语义）：需要重复行为时，模型醒来后再次调用 `sleep_until` 即可（每次睡眠都是一次显式决策，附上下文）。
-- ❌ subagent / CLI 睡眠（见上文）。
+- ❌ subagent 睡眠（见上文）。
 - ❌ 唤醒结果通知其他 session：唤醒只发生在本 session（不存在 fire-and-forget 的跨 session 语义）。
 - ❌ 修改挂起时间：要调整就打断挂起后重新睡（停止按钮 / `/wake` / 发消息）。
 

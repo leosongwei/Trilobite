@@ -1,8 +1,10 @@
 import asyncio
 import base64
 import json
+import os
 import re
 import secrets
+import socket
 import time
 import uuid
 from pathlib import Path
@@ -14,8 +16,11 @@ from pydantic import BaseModel
 
 from src.trilobite.agent import Agent
 from src.trilobite.config import (
+    AUTH_COOKIE,
     DEFAULT_MAX_CONTEXT_TOKENS,
+    TOKEN_FILE,
     get_config_dir,
+    get_socket_path,
     get_default_model_name,
     get_model,
     get_sessions_dir,
@@ -70,8 +75,6 @@ MAX_FILE_SIZE = 512 * 1024
 # public (they are just the compiled frontend), so the login dialog can
 # render before authentication.
 
-AUTH_COOKIE = "trilobite_token"
-TOKEN_FILE = "access_token.txt"
 auth_token: str | None = None
 
 
@@ -221,6 +224,14 @@ async def startup():
 async def shutdown():
     if timer_service is not None:
         await timer_service.shutdown()
+    # Best-effort: leave no stale socket file behind. A hard kill leaves one
+    # anyway; whoever binds next unlinks it first (_bind_uds).
+    sock_path = get_socket_path()
+    if sock_path is not None:
+        try:
+            sock_path.unlink()
+        except OSError:
+            pass
 
 
 @app.get("/api/cwd")
@@ -1010,37 +1021,31 @@ async def debug_icons():
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")
 
 
+def _bind_uds(path: Path) -> socket.socket:
+    """Bind the unix socket the CLI talks to (unlinking a stale file first).
+
+    A crashed server leaves its socket file behind; connecting to it fails, so
+    unbinding it is safe -- and required, ``bind`` refuses an existing path.
+    Mode 0600: the CLI runs as the same user, nobody else needs it.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    sock.bind(str(path))
+    os.chmod(path, 0o600)
+    return sock
+
+
 def main():
-    import argparse
+    """Start the web server (``trilobite -s`` / ``python -m src.trilobite.server``).
 
-    parser = argparse.ArgumentParser(
-        prog="trilobite",
-        description="Trilobite coding agent. 默认启动 web 服务器。",
-    )
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("-s", "--server", action="store_true", help="启动 web 服务器（默认）")
-    mode.add_argument("-t", "--cli", dest="cli_new", action="store_true", help="命令行交互模式，新建 session")
-    mode.add_argument("-c", "--continue", dest="cli_continue", action="store_true", help="命令行交互模式，续接当前目录最新的 session")
-    parser.add_argument("working_dir", nargs="?", default=None, help="-t 模式的 working dir，默认 cwd")
-    args = parser.parse_args()
-
-    if args.cli_new:
-        import asyncio
-        import os
-
-        from src.trilobite.cli import run_cli
-
-        asyncio.run(run_cli(args.working_dir or os.getcwd(), resume=False))
-        return
-    if args.cli_continue:
-        import asyncio
-
-        from src.trilobite.cli import run_cli
-
-        asyncio.run(run_cli(None, resume=True))
-        return
-
-    # default (no args or -s): web server
+    Argument parsing and mode dispatch live in ``src/trilobite/main.py`` so the
+    CLI modes never import this module.
+    """
     import uvicorn
 
     cfg = init_config()
@@ -1052,13 +1057,35 @@ def main():
     print(f"Trilobite web UI: http://{host}:{port}/?token={token}")
     print(f"Access key: {token}")
     print(f"Access key saved to {token_path}")
-    uvicorn.run(
-        app,
-        host=host,
-        port=port,
-        access_log=False,
-        log_level=str(cfg.get("log_level", "WARNING")).lower(),
-    )
+    log_level = str(cfg.get("log_level", "WARNING")).lower()
+
+    sock_path = get_socket_path()
+    if sock_path is None:
+        # Socket path unusable (AF_UNIX length limit): TCP only, the CLI
+        # falls back to host/port as well.
+        uvicorn.run(app, host=host, port=port, access_log=False, log_level=log_level)
+        return
+    print(f"CLI socket: {sock_path}")
+
+    # Two listeners: TCP for browsers, the unix socket for `trilobite -t/-c`.
+    uv_config = uvicorn.Config(app, host=host, port=port, access_log=False, log_level=log_level)
+    server = uvicorn.Server(uv_config)
+    tcp = uv_config.bind_socket()
+    try:
+        uds = _bind_uds(sock_path)
+    except OSError as e:
+        tcp.close()
+        print(f"✗ cannot create unix socket {sock_path}: {e}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        server.run(sockets=[tcp, uds])
+    finally:
+        for s in (tcp, uds):
+            s.close()
+        try:
+            sock_path.unlink()
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
