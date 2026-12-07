@@ -13,8 +13,10 @@ DEFAULT_MAX_TOKENS = 65_536
 TOKEN_FILE = "access_token.txt"
 AUTH_COOKIE = "trilobite_token"
 
-#: Unix socket the server listens on and the CLI connects to (see get_socket_path).
+#: Unix socket the server listens on and the CLI connects to (see get_socket_path),
+#: plus the pid file naming the server that owns it.
 SOCKET_FILE = "trilobite.sock"
+PID_FILE = "trilobite.pid"
 
 # Per-model defaults (used when a ``models`` entry omits a field).
 DEFAULT_MODEL_MAX_CONTEXT = 400_000
@@ -166,6 +168,11 @@ def get_socket_path() -> Path | None:
     """
     path = get_config_dir() / SOCKET_FILE
     return path if len(str(path).encode()) < 100 else None
+
+
+def get_pid_path() -> Path:
+    """Pid file of the server owning the unix socket (stale detection)."""
+    return get_config_dir() / PID_FILE
 
 
 def init_config() -> dict:

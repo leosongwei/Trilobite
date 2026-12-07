@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import socket
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -20,6 +21,7 @@ from src.trilobite.config import (
     DEFAULT_MAX_CONTEXT_TOKENS,
     TOKEN_FILE,
     get_config_dir,
+    get_pid_path,
     get_socket_path,
     get_default_model_name,
     get_model,
@@ -224,14 +226,6 @@ async def startup():
 async def shutdown():
     if timer_service is not None:
         await timer_service.shutdown()
-    # Best-effort: leave no stale socket file behind. A hard kill leaves one
-    # anyway; whoever binds next unlinks it first (_bind_uds).
-    sock_path = get_socket_path()
-    if sock_path is not None:
-        try:
-            sock_path.unlink()
-        except OSError:
-            pass
 
 
 @app.get("/api/cwd")
@@ -1021,23 +1015,83 @@ async def debug_icons():
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")
 
 
-def _bind_uds(path: Path) -> socket.socket:
-    """Bind the unix socket the CLI talks to (unlinking a stale file first).
+def _read_pid(path: Path) -> int | None:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
 
-    A crashed server leaves its socket file behind; connecting to it fails, so
-    unbinding it is safe -- and required, ``bind`` refuses an existing path.
+
+def _socket_is_live(path: Path) -> bool:
+    """Whether something is listening on the unix socket at ``path``.
+
+    The socket, not the pid file, decides: a shutdown / power-off / ``kill -9``
+    leaves both files behind, and after a reboot the pid in the file usually
+    belongs to an unrelated process -- only a socket that accepts a connection
+    proves a server is still there. Everything else (missing file, refused
+    connection, not a socket at all) marks a leftover that may be removed.
+    """
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(0.5)
+    try:
+        probe.connect(str(path))
+    except (TimeoutError, BlockingIOError):  # accept queue full: it is alive
+        return True
+    except OSError:  # ENOENT / ECONNREFUSED / ENOTSOCK / EACCES: not connectable
+        return False
+    else:
+        return True
+    finally:
+        probe.close()
+
+
+def _claim_socket(sock_path: Path, pid_path: Path) -> None:
+    """Refuse to steal a live server's socket; drop the leftovers of a dead one.
+
+    A crashed or power-cut server leaves ``sock_path`` and ``pid_path`` behind.
+    Those are cleaned up (``bind`` also refuses an existing path) so startup
+    always recovers on its own; only a socket that is actually listening blocks
+    a second server, and then the pid file says who to stop.
+    """
+    if _socket_is_live(sock_path):
+        pid = _read_pid(pid_path)
+        who = f" (pid {pid})" if pid is not None else ""
+        raise RuntimeError(
+            f"another Trilobite server is already listening on {sock_path}{who};"
+            f" stop it, or delete {sock_path} if it is stale"
+        )
+    for path in (sock_path, pid_path):
+        try:
+            path.unlink()
+        except OSError:  # missing, or not ours to remove: bind() reports the rest
+            pass
+
+
+def _bind_uds(path: Path) -> socket.socket:
+    """Bind the unix socket the CLI talks to.
+
     Mode 0600: the CLI runs as the same user, nobody else needs it.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.setblocking(False)
     sock.bind(str(path))
     os.chmod(path, 0o600)
     return sock
+
+
+def _release_socket(sock_path: Path | None, pid_path: Path) -> None:
+    """Remove the socket and pid file if they still belong to this process."""
+    if _read_pid(pid_path) == os.getpid():
+        try:
+            pid_path.unlink()
+        except OSError:
+            pass
+    if sock_path is not None:
+        try:
+            sock_path.unlink()
+        except OSError:
+            pass
 
 
 def main():
@@ -1065,6 +1119,12 @@ def main():
         # falls back to host/port as well.
         uvicorn.run(app, host=host, port=port, access_log=False, log_level=log_level)
         return
+    pid_path = get_pid_path()
+    try:
+        _claim_socket(sock_path, pid_path)
+    except RuntimeError as e:
+        print(f"✗ {e}", file=sys.stderr)
+        sys.exit(1)
     print(f"CLI socket: {sock_path}")
 
     # Two listeners: TCP for browsers, the unix socket for `trilobite -t/-c`.
@@ -1077,15 +1137,15 @@ def main():
         tcp.close()
         print(f"✗ cannot create unix socket {sock_path}: {e}", file=sys.stderr)
         sys.exit(1)
+    # Record the owner: a later start names this pid when the socket is taken,
+    # and cleanup only removes files that are still ours.
+    pid_path.write_text(f"{os.getpid()}\n")
     try:
         server.run(sockets=[tcp, uds])
     finally:
         for s in (tcp, uds):
             s.close()
-        try:
-            sock_path.unlink()
-        except OSError:
-            pass
+        _release_socket(sock_path, pid_path)
 
 
 if __name__ == "__main__":

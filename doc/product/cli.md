@@ -96,7 +96,28 @@ CLI 进程内不实例化 `Agent`，也不直接读写 `history.json`；会话�
 | TCP `host:port` | 浏览器 / 前端 |
 | unix socket `<config>/trilobite.sock` | CLI（`-t` / `-c`） |
 
-socket 文件权限 `0600`（同一用户才可连接；API 仍受 token 中间件保护）。绑定前先 unlink 崩溃残留的同名文件；正常退出（`SIGINT`/`SIGTERM`）时在 shutdown 与 `finally` 两处尽力删除，硬杀留下的残档由下一次绑定的 `_bind_uds` 清掉。`server.log` 只会出现在「服务器由 CLI fork」的场景，内容是该服务器的 stdout/stderr。
+socket 文件权限 `0600`（同一用户才可连接；API 仍受 token 中间件保护）。服务器启动时把自身 pid 写进 `<config>/trilobite.pid`（记录 socket 归属），正常退出时在 `finally` 里删除这两个文件。`server.log` 只会出现在「服务器由 CLI fork」的场景，内容是该服务器的 stdout/stderr。
+
+### 残留的 socket / pid 文件（关机、崩溃）
+
+服务器的进程随时可能**不做清理**就消失，这是正常情况而不是异常：
+
+- 桌面自启动（登录时在终端里拉起 `trilobite`）的服务器，关机时一般不会被手动关闭，systemd / 桌面会话直接发 `SIGTERM` 乃至随电源一起消失；
+- `kill -9`、崩溃、容器被销毁。
+
+两处都会留下 `trilobite.sock` 与 `trilobite.pid`。CLI **自己不动这些文件**，恢复只发生在服务器启动时（`_claim_socket`），因此「关机后第一次开终端」与「自启动的服务器启动」走的是同一条路径：
+
+| 场景 | 表现 | 处理 |
+|---|---|---|
+| 关机 / 崩溃 / `kill -9` 后首次 `-t`、`-c` | 探测 unix socket 直接 `ECONNREFUSED`（瞬时，不等 timeout）-> 判定「没有服务器」 | fork 一个服务器；它启动时清掉残留文件并重新监听，CLI 照常进入 REPL |
+| 关机 / 崩溃后自启动的服务器 | 同一次开机后第一次启动，残留文件还在 | `_claim_socket` 清掉残留文件后正常监听，无需人工干预 |
+| 重启后 pid 文件里的 pid 被无关进程复用 | pid「活着」，但那个进程不是服务器 | 以 **socket 能否连接**为准（有监听才算活服务器），仍按残留处理 -> 照常启动 |
+| 已有一个活着的服务器 | socket 能连上 | 拒绝启动第二个实例并打印 `✗ another Trilobite server is already listening on <socket> (pid <n>)`，提示停掉它或（确认是残留时）删除 socket 文件 |
+| 残留文件与活服务器并存（如改了配置端口又起一个） | socket 能连上 | 同上，绝不抢占活服务器的 socket |
+
+判定规则：**socket 是否可连接是唯一事实来源**，pid 文件只用于报错提示与「只删除属于自己的文件」（清除残留时不看 pid 是否活着——重启后 pid 复用是常态，靠 pid 判断会把正常的启动挡在外面）。连接返回 `ENOENT` / `ECONNREFUSED` / `ENOTSOCK` 都视为残档可删；只有接受连接（或 accept 队列满 `EAGAIN`）才算活服务器。若 `unlink` 因权限失败，随后的 `bind` 会以 `✗ cannot create unix socket …` 报错，不会静默假装成功。
+
+CLI 一侧的探测同样受益：残留 socket 的连接失败是**瞬时**的，不会拖慢冷启动（见第二节的启动时序）。
 
 > 启动横幅：第一行 `Trilobite <version>`（与 web 启动横幅共用 `src/trilobite/version.py` 的 `get_version()`），然后一行 `# server unix:<socket>`（或 `http://host:port` 回退时），最后一行 banner 提示（`# resumed · <name> · <working_dir> · Ctrl+C interrupts / /exit quits`）。fork 了服务器时在横幅前额外打印两行 dim：`# started server in background (log <config>/server.log)` 与 `# web UI: http://host:port/?token=<token>`。
 
