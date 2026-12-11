@@ -1,0 +1,891 @@
+"""The ``wbs`` virtual tool: one entry point, many sub-commands.
+
+The tool deliberately exposes only ``{cmd, args}`` to the model; everything else
+(command list, argument names, examples) is learned on demand through ``help``,
+so the always-resident schema stays two keys wide and each session type only
+sees the commands it may actually use:
+
+===============  ==============  ============
+command          main session    WBS session
+===============  ==============  ============
+help             ✓               ✓
+get / list       ✓               ✓
+complete         —               ✓
+review           —               ✓
+create / update  ✓               —
+cancel           ✓               —
+template.*       ✓               —
+project.list     ✓               —
+===============  ==============  ============
+
+``complete``/``review`` return ``{"wi_closed": True}``: the Agent persists the
+result and then ends the run without another upstream request.
+"""
+
+import json
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from src.trilobite import wi_templates
+from src.trilobite.wbs_store import (
+    MAX_DEPTH,
+    WbsError,
+    WorkItemStore,
+    format_wi,
+    parse_wi,
+)
+
+MAIN = "main"
+WBS = "wbs"
+
+#: Argument aliases the model may use instead of the canonical name.
+ALIASES = {
+    "wi": "wi",
+    "wi_number": "wi",
+    "id": "wi",
+    "wid": "wi",
+    "parent": "parent",
+    "parent_wi": "parent",
+    "under": "parent",
+    "seq": "seq",
+    "sequence": "seq",
+    "sequence_num": "seq",
+    "sequence_number": "seq",
+    "lane": "lane",
+    "channel": "lane",
+    "review": "review",
+    "is_review_wi": "review",
+    "review_wi": "review",
+    "desc": "desc",
+    "description": "desc",
+    "project": "project",
+    "project_id": "project",
+    "anchor": "anchor",
+    "before_wi": "anchor",
+    "after_wi": "anchor",
+    "place": "place",
+    "position": "place",
+    "notes": "notes",
+    "note": "notes",
+    "comment": "notes",
+    "passed": "passed",
+    "pass": "passed",
+    "ok": "passed",
+    "approved": "passed",
+    "depth": "depth",
+    "limit": "limit",
+    "status": "status",
+    "state": "status",
+    "role": "role",
+    "name": "name",
+    "query": "name",
+    "items": "items",
+    "tasks": "items",
+    "children": "items",
+    "cmd": "cmd",
+    "command": "cmd",
+    "topic": "cmd",
+    "values": "values",
+    "params": "values",
+    "template": "template",
+    "template_id": "template",
+    "dry_run": "dry_run",
+    "dryrun": "dry_run",
+    "preview": "dry_run",
+    "move_to": "move_to",
+    "move": "move_to",
+    "new_parent": "move_to",
+}
+
+
+@dataclass
+class Command:
+    name: str
+    summary: str
+    sessions: tuple[str, ...]
+    positional: list[str]
+    args: list[tuple[str, str, str]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    examples: list[str] = field(default_factory=list)
+
+
+COMMANDS: dict[str, Command] = {
+    "help": Command(
+        name="help",
+        summary="this list, or one command's usage",
+        sessions=(MAIN, WBS),
+        positional=["cmd"],
+        args=[("cmd", "str", "show one command's full usage (or \"all\")")],
+        examples=['{cmd:"help"}', '{cmd:"help", args:{cmd:"create"}}'],
+    ),
+    "get": Command(
+        name="get",
+        summary="show one item with its tasks",
+        sessions=(MAIN, WBS),
+        positional=["wi"],
+        args=[
+            ("wi", "int", "work item (WI00123 or 123)"),
+            ("notes", "bool", "also show the notes timeline"),
+            ("depth", "int", "how many levels of children to expand (default 1)"),
+        ],
+        notes=["also prints `next free sequence` — use it instead of guessing"],
+        examples=['{cmd:"get", args:{wi:423}}', '{cmd:"get", args:["WI00423"]}'],
+    ),
+    "list": Command(
+        name="list",
+        summary="search items",
+        sessions=(MAIN, WBS),
+        positional=["parent"],
+        args=[
+            ("parent", "int", "only direct tasks of this WI"),
+            ("name", "str", "case-insensitive substring of the name"),
+            ("status", "str", "ASN | WRK | CLS | CAN"),
+            ("role", "str", "exact role"),
+            ("lane", "str", "exact lane"),
+            ("project", "str", "project id / prefix / name"),
+            ("limit", "int", "max rows (default 100)"),
+        ],
+        examples=['{cmd:"list", args:{name:"项目管理"}}', '{cmd:"list"}'],
+    ),
+    "create": Command(
+        name="create",
+        summary="create / append / insert items",
+        sessions=(MAIN,),
+        positional=["items"],
+        args=[
+            ("parent", "int", "parent WI (omit → top-level tree)"),
+            ("place", "str", '"end" (default) | "before" | "after"'),
+            ("anchor", "int", "sibling WI used by place=before/after"),
+            ("project", "str", "project id / unique prefix / name — top-level only"),
+            ("dry_run", "bool", "preview the sequence numbers, nothing is written"),
+            ("items", "list", "[{name, description?, role?, seq?, lane?, review?, children?}]"),
+        ],
+        notes=[
+            "a node with children is not executable and must not carry role/review",
+            "creating never starts a run — put a role=\"user\" item first to gate the rest",
+            "same lane + same parent ⇒ same session, run in sequence order",
+            "same seq + different lane ⇒ separate sessions, run at the same time",
+            "a lane belongs to exactly one role under a parent (lane is a channel inside a role)",
+            "project only applies to top-level items; children inherit the parent's project",
+        ],
+        examples=[
+            '{cmd:"create", args:{parent:1000, place:"end", dry_run:true, items:[\n'
+            '   {name:"看一眼前三期计划", role:"user", review:true},\n'
+            '   {name:"实现功能aaa", role:"builder"}]}}',
+            '{cmd:"create", args:{parent:1000, items:[\n'
+            '   {name:"实现功能aaa", role:"builder", seq:700, lane:"aaa"},\n'
+            '   {name:"实现功能bbb", role:"builder", seq:700, lane:"bbb"},\n'
+            '   {name:"实现功能ccc", role:"builder", seq:700, lane:"ccc"}]}}',
+        ],
+    ),
+    "update": Command(
+        name="update",
+        summary="rename / re-order / move an item",
+        sessions=(MAIN,),
+        positional=["wi"],
+        args=[
+            ("wi", "int", "work item to change"),
+            ("name", "str", "new name"),
+            ("desc", "str", "new description"),
+            ("role", "str", "new role (atomic items only)"),
+            ("lane", "str", "new lane (empty string clears it back to the role)"),
+            ("seq", "int", "new sequence number (siblings renumber when needed)"),
+            ("project", "str", "project for a top-level WI (children follow)"),
+            ("move_to", "int", "re-parent this subtree under another WI"),
+            ("place", "str", '"end" (default) | "before" | "after" (with move_to)'),
+            ("anchor", "int", "sibling used by place=before/after"),
+            ("dry_run", "bool", "preview, nothing is written"),
+        ],
+        notes=["only ASN items can change structure; WRK/closed may only change description"],
+        examples=['{cmd:"update", args:{wi:423, name:"coding v2"}}'],
+    ),
+    "cancel": Command(
+        name="cancel",
+        summary="cancel an item and unfinished kids",
+        sessions=(MAIN,),
+        positional=["wi", "notes"],
+        args=[("wi", "int", "work item"), ("notes", "str", "why (optional)")],
+        notes=["cancelled items keep their history; real deletion only happens in the UI"],
+        examples=['{cmd:"cancel", args:{wi:423, notes:"建错了"}}'],
+    ),
+    "complete": Command(
+        name="complete",
+        summary="close your own atomic WI",
+        sessions=(WBS,),
+        positional=["wi", "notes"],
+        args=[
+            ("wi", "int", "your current work item"),
+            ("notes", "str", "what you did / where you left it (recommended)"),
+        ],
+        notes=["call this exactly once when the work is done; the run ends right after"],
+        examples=['{cmd:"complete", args:{wi:423, notes:"已实现并通过自测"}}'],
+    ),
+    "review": Command(
+        name="review",
+        summary="close a review WI (pass / reject)",
+        sessions=(WBS,),
+        positional=["wi", "passed", "notes"],
+        args=[
+            ("wi", "int", "your current review item"),
+            ("passed", "bool", "true = approved, false = rejected"),
+            ("notes", "str", "rejection requires actionable notes"),
+        ],
+        notes=["rejecting copies the segment since the previous review as the next iteration"],
+        examples=['{cmd:"review", args:{wi:424, passed:false, notes:"缺少错误处理"}}'],
+    ),
+    "template.list": Command(
+        name="template.list",
+        summary="list YAML templates under ~/.config/trilobite/wi_template",
+        sessions=(MAIN,),
+        positional=[],
+        examples=['{cmd:"template.list"}'],
+    ),
+    "template.apply": Command(
+        name="template.apply",
+        summary="create a tree from a template",
+        sessions=(MAIN,),
+        positional=["template"],
+        args=[
+            ("template", "str", "template id, e.g. web/feature"),
+            ("values", "obj", "parameter values {name: value}"),
+            ("parent", "int", "parent WI (omit → top-level)"),
+            ("place", "str", '"end" (default) | "before" | "after"'),
+            ("anchor", "int", "sibling used by place=before/after"),
+            ("project", "str", "project id / prefix / name — top-level only"),
+            ("dry_run", "bool", "preview, nothing is written"),
+        ],
+        notes=["ask the user for missing required parameters — never guess"],
+        examples=['{cmd:"template.apply", args:{template:"web/feature", values:{feature:"登录"}}}'],
+    ),
+    "project.list": Command(
+        name="project.list",
+        summary="list projects (id / name / working dir)",
+        sessions=(MAIN,),
+        positional=[],
+        notes=["pass any of: full id, unique id prefix, or exact project name to create"],
+        examples=['{cmd:"project.list"}'],
+    ),
+}
+
+
+@dataclass
+class ToolContext:
+    """Everything a sub-command needs from the calling session."""
+
+    store: WorkItemStore
+    kind: str = MAIN
+    author: str = "scheduler"
+    lane: str | None = None
+    role: str | None = None
+    owner_wi: int | None = None
+    current_wi: int | None = None
+    on_wi_closed: Callable[[int], None] | None = None
+
+
+# ----------------------------------------------------------------------
+# help
+# ----------------------------------------------------------------------
+def available_commands(kind: str) -> list[Command]:
+    return [c for name, c in COMMANDS.items() if kind in c.sessions]
+
+
+def render_overview(kind: str) -> str:
+    who = "user session" if kind == MAIN else "WBS session"
+    lines = [f"wbs — work-item operations ({who})"]
+    for command in available_commands(kind):
+        head = f"  {command.name}"
+        if command.positional:
+            head += " " + " ".join(f"[{p}]" for p in command.positional)
+        line = f"{head:<52} {command.summary}"
+        if command.args:
+            line = f"{head:<22}{command.summary:<32} args: " + ", ".join(a[0] for a in command.args)
+        lines.append(line.rstrip())
+    lines += [
+        "",
+        "Item numbers: WI00123 or 123. Always find numbers with get/list — never guess.",
+        'For one command\'s full arguments + example: {cmd:"help", args:{cmd:"<cmd>"}}   '
+        '(or {cmd:"help all"})',
+    ]
+    return "\n".join(lines)
+
+
+def render_command(kind: str, name: str) -> str:
+    command = COMMANDS.get(name)
+    if command is None:
+        available = ", ".join(c.name for c in available_commands(kind))
+        raise WbsError(f'Error: unknown command "{name}". Available: {available}.')
+    if kind not in command.sessions:
+        available = ", ".join(c.name for c in available_commands(kind))
+        raise WbsError(
+            f"Error: wbs.{name} is not available to a "
+            f"{'user' if kind == MAIN else 'WBS'} session. This session has: {available}."
+        )
+    lines = [f"wbs.{name} — {command.summary}"]
+    lines.append("available in: " + ("user session" if kind == MAIN else "WBS session"))
+    lines.append("args:")
+    if command.args:
+        for arg_name, arg_type, desc in command.args:
+            lines.append(f"  {arg_name:<9} {arg_type:<5} {desc}")
+    else:
+        lines.append("  (none)")
+    if command.positional:
+        lines.append("positional form:")
+        lines.append(
+            "  {cmd:\"%s\", args:[%s]}" % (name, ", ".join(f"<{p}>" for p in command.positional))
+        )
+    if command.notes:
+        lines.append("notes:")
+        lines.extend(f"  · {note}" for note in command.notes)
+    if command.examples:
+        lines.append("example:" if len(command.examples) == 1 else "examples:")
+        lines.extend(f"  {example}" for example in command.examples)
+    return "\n".join(lines)
+
+
+def render_all(kind: str) -> str:
+    return "\n\n".join(render_command(kind, c.name) for c in available_commands(kind))
+
+
+# ----------------------------------------------------------------------
+# argument normalisation
+# ----------------------------------------------------------------------
+def _as_args(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, list):
+        return {"__positional__": value}
+    raise WbsError('Error: "args" must be an object of named arguments or a list.')
+
+
+def _normalize(command: Command, args: dict[str, Any], raw_args: Any) -> dict[str, Any]:
+    positional = args.pop("__positional__", None)
+    out: dict[str, Any] = {}
+    for key, value in args.items():
+        canonical = ALIASES.get(str(key).lower())
+        if canonical is None:
+            suggestion = _suggest(str(key))
+            hint = f' (did you mean "{suggestion}"?)' if suggestion else ""
+            raise WbsError(
+                f'Error: unknown argument "{key}" for wbs.{command.name}{hint}. '
+                f'Usage: wbs {{cmd:"help", args:{{cmd:"{command.name}"}}}}'
+            )
+        out[canonical] = value
+    if positional:
+        if isinstance(raw_args, list) and len(positional) == 1 and command.positional == ["items"]:
+            out["items"] = raw_args
+        else:
+            for index, name in enumerate(command.positional):
+                if index < len(positional) and positional[index] is not None:
+                    out.setdefault(name, positional[index])
+    return out
+
+
+def _suggest(key: str) -> str | None:
+    import difflib
+
+    matches = difflib.get_close_matches(key.lower(), ALIASES.keys(), n=1, cutoff=0.6)
+    return ALIASES[matches[0]] if matches else None
+
+
+def _require(command: Command, args: dict[str, Any], *names: str) -> None:
+    for name in names:
+        if args.get(name) in (None, ""):
+            hint = command.examples[0] if command.examples else ""
+            raise WbsError(
+                f'Error: wbs.{command.name} needs "{name}". Example: {hint}'
+            )
+
+
+def _flag(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "y", "通过", "pass", "passed", "ok", "approve", "approved"):
+        return True
+    if text in ("0", "false", "no", "n", "驳回", "reject", "rejected", "fail", "failed"):
+        return False
+    return default
+
+
+# ----------------------------------------------------------------------
+# dispatch
+# ----------------------------------------------------------------------
+def dispatch(ctx: ToolContext, cmd: Any, args: Any = None) -> dict[str, Any]:
+    """Run one sub-command. Returns ``{"result": text}`` (+ ``wi_closed``).
+
+    Refusals come back as ``{"result": "Error: …"}`` so the model can read and
+    correct itself instead of the run dying on an exception.
+    """
+    try:
+        return _dispatch(ctx, cmd, args)
+    except WbsError as e:
+        return {"result": str(e)}
+
+
+def _dispatch(ctx: ToolContext, cmd: Any, args: Any = None) -> dict[str, Any]:
+    store = ctx.store
+    raw = cmd
+    name = str(cmd or "").strip()
+    help_topic: str | None = None
+
+    # ``help <cmd>`` spellings: "help create" / "help.create" / "create help"
+    lowered = name.lower()
+    if lowered.startswith("help."):
+        help_topic, name = lowered[5:].strip(), "help"
+    elif lowered.startswith("help "):
+        help_topic, name = lowered[5:].strip(), "help"
+    elif lowered.endswith(" help") and lowered != "help":
+        help_topic, name = lowered[: -len(" help")].strip(), "help"
+    if not name or name == "?":
+        name = "help"
+
+    command = COMMANDS.get(name)
+    if command is None:
+        available = ", ".join(c.name for c in available_commands(ctx.kind))
+        raise WbsError(f'Error: unknown command "{raw}". Available here: {available}.')
+    if ctx.kind not in command.sessions:
+        available = ", ".join(c.name for c in available_commands(ctx.kind))
+        who = "a user session" if ctx.kind == MAIN else "a WBS session"
+        raise WbsError(
+            f"Error: wbs.{name} is not available to {who}. Available: {available}."
+        )
+
+    normalized = _normalize(command, _as_args(args), args)
+
+    if name == "help":
+        topic = help_topic or normalized.get("cmd") or normalized.get("name")
+        if isinstance(args, list) and args and not topic:
+            topic = args[0] if isinstance(args[0], str) else None
+        if topic and not isinstance(topic, str):
+            topic = None
+        if not topic:
+            return {"result": render_overview(ctx.kind)}
+        topic = topic.strip().lower()
+        if topic in ("all", "*"):
+            return {"result": render_all(ctx.kind)}
+        return {"result": render_command(ctx.kind, topic)}
+
+    handler = _HANDLERS[name]
+    return handler(ctx, command, normalized)
+
+
+def _text_list(rows: list[dict], show_parent: bool = False) -> str:
+    if not rows:
+        return ""
+    lines = []
+    for row in rows:
+        lane = row.get("lane_effective") or row.get("lane") or row.get("role") or "-"
+        role = row.get("role") or "-"
+        badge = role if lane in (None, role) else f"{role}[{lane}]"
+        parts = [
+            format_wi(row["wi_number"]),
+            row["status"],
+            f"{badge:<10}",
+            f"{row['sequence_num']:>4}",
+            row["name"],
+        ]
+        if show_parent:
+            parts.append(f"parent={format_wi(row.get('parent_wi'))}")
+        if row.get("project_id"):
+            parts.append("·")
+        lines.append("  ".join(parts))
+    return "\n".join(lines)
+
+
+def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    store = ctx.store
+    if args.get("wi") is None and ctx.current_wi:
+        args["wi"] = ctx.current_wi
+    _require(command, args, "wi")
+    wi = parse_wi(args["wi"])
+    row = store.inspect(wi, with_notes=_flag(args.get("notes")), depth=int(args.get("depth") or 1))
+    head = (
+        f"{row['display']} {row['name']}  [{row['status']}]  role: {row['role'] or '-'}"
+        f"  lane: {row['lane_effective'] or '-'}  atomic: {'yes' if row['is_atomic'] else 'no'}"
+    )
+    if row["is_atomic"]:
+        head += f"   next free sequence: {store.last_sequence(row['parent_wi']) + 100}"
+    if row.get("attention"):
+        head += f"   attention: {row['attention']}"
+    if row.get("review_result"):
+        head += f"   review: {row['review_result']}"
+    if row.get("iteration"):
+        head += f"   iteration: {row['iteration']}"
+    lines = [head]
+    project = store.project_of(wi)
+    if project:
+        lines.append(f"project: {project.get('name')}")
+    if row["children"]:
+        lines.append("children:")
+        for child in row["children"]:
+            lane = child.get("lane_effective") or "-"
+            role = child["role"] or "-"
+            badge = role if lane in (None, role, "-") else f"{role}[{lane}]"
+            marker = " (review)" if child["is_review_wi"] else ""
+            lines.append(
+                f"  {child['sequence_num']:>4} {format_wi(child['wi_number'])} "
+                f"{child['status']} {badge}{marker}  {child['name']}"
+            )
+        groups: dict[int, list[str]] = {}
+        for child in row["children"]:
+            if (child.get("lane_effective") or child["role"]) != child["role"]:
+                groups.setdefault(child["sequence_num"], []).append(child["lane_effective"])
+        if groups:
+            parallel = "; ".join(
+                f"seq {seq} → {', '.join(lanes)}" for seq, lanes in sorted(groups.items())
+            )
+            lines.append(f"parallel: {parallel}")
+    if row["lane_sessions"]:
+        lines.append("sessions:")
+        for session in row["lane_sessions"]:
+            lines.append(
+                f"  lane {session['lane']} ({session['role']})  {session['state']}"
+                f"  current: {format_wi(session['current_wi'])}"
+            )
+    if row.get("notes"):
+        lines.append("notes:")
+        for note in row["notes"]:
+            lines.append(f"  [{note['kind']}] {note['author']}: {note['text']}")
+    return {"result": "\n".join(lines)}
+
+
+def _cmd_list(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    store = ctx.store
+    parent: Any = args.get("parent", "any")
+    if parent in ("any", None):
+        parent = "any"
+    elif isinstance(parent, str) and parent.strip().lower() in ("", "root", "top"):
+        parent = None
+    else:
+        parent = parse_wi(parent)
+    status = args.get("status")
+    statuses = [s.strip().upper() for s in str(status).split(",")] if status else None
+    rows = store.list_items(
+        parent=parent,
+        name=args.get("name"),
+        status=statuses,
+        role=args.get("role"),
+        lane=args.get("lane"),
+        project=args.get("project"),
+        limit=int(args.get("limit") or 100),
+    )
+    if not rows:
+        scope = f"parent={format_wi(parent)}" if parent not in ("any", None) else "any parent"
+        name = args.get("name")
+        extra = f', name~"{name}"' if name else ""
+        return {
+            "result": f"No work items match ({scope}{extra}). Try a broader query."
+        }
+    header = f"{len(rows)} item(s):"
+    return {"result": header + "\n" + _text_list(rows, show_parent=parent == "any")}
+
+
+def _cmd_create(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    store = ctx.store
+    _require(command, args, "items")
+    items = args["items"]
+    if isinstance(items, dict):
+        items = [items]
+    parent = parse_wi(args["parent"]) if args.get("parent") not in (None, "") else None
+    result = store.create_tree(
+        items,
+        parent=parent,
+        place=str(args.get("place") or "end"),
+        anchor=parse_wi(args["anchor"]) if args.get("anchor") not in (None, "") else None,
+        project=args.get("project"),
+        dry_run=_flag(args.get("dry_run")),
+        author=ctx.author,
+    )
+    if result.get("dry_run"):
+        return {"result": _describe_plan(store, result)}
+    created = result["created"]
+    seqs = result.get("sequence") or []
+    lines = [
+        f"Created {format_wi(created[0])}…{format_wi(created[-1])} ({len(created)} items)."
+    ]
+    plan = _group_summary(store, created, seqs)
+    if plan:
+        lines.append(plan)
+    if result.get("renumbered"):
+        lines.append("Siblings of this task list were renumbered to make room.")
+    lines.append("Creating never starts a run; the scheduler picks items up when their turn comes.")
+    return {"result": "\n".join(lines)}
+
+
+def _group_summary(store: WorkItemStore, created: list[int], seqs: list[int]) -> str:
+    rows = [store.get(wi) for wi in created]
+    rows = [r for r in rows if r]
+    groups: dict[int, list[dict]] = {}
+    for row in rows:
+        groups.setdefault(row["sequence_num"], []).append(row)
+    parts = []
+    for seq, members in sorted(groups.items()):
+        described = ", ".join(
+            f"{format_wi(m['wi_number'])} "
+            f"{m['name']} ({m['role'] or '-'}"
+            + (f", lane {m['lane']}" if m["lane"] else "")
+            + (", review" if m["is_review_wi"] else "")
+            + ")"
+            for m in members
+        )
+        if len(members) > 1:
+            parts.append(
+                f"seq {seq} in parallel: {described} ({len(members)} sessions will start together)"
+            )
+        else:
+            parts.append(f"seq {seq}: {described}")
+    return "; ".join(parts)
+
+
+def _describe_plan(store: WorkItemStore, result: dict) -> str:
+    parent = result.get("parent_wi")
+    where = f"under {format_wi(parent)}" if parent else "at the top level"
+    planned = result["planned"]
+    parts = []
+    for node in planned:
+        extra = f", lane {node['lane']}" if node["lane"] else ""
+        review = ", review" if node["is_review_wi"] else ""
+        parts.append(
+            f"{node['sequence_num']} {node['name']} ({node['role'] or '-'}{extra}{review})"
+        )
+    groups: dict[int, int] = {}
+    for node in planned:
+        groups[node["sequence_num"]] = groups.get(node["sequence_num"], 0) + 1
+    parallel = [f"seq {seq} ×{count}" for seq, count in sorted(groups.items()) if count > 1]
+    text = f'Dry run (nothing written): {where} → ' + ", ".join(parts) + "."
+    if parallel:
+        text += " Parallel: " + ", ".join(parallel) + " (these start together)."
+    if result.get("renumber"):
+        text += f" Would renumber {len(result['renumber'])} sibling item(s)."
+    return text
+
+
+def _cmd_update(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    store = ctx.store
+    if args.get("wi") is None and ctx.current_wi:
+        args["wi"] = ctx.current_wi
+    _require(command, args, "wi")
+    wi = parse_wi(args["wi"])
+    lane = args.get("lane", "keep")
+    if isinstance(lane, str) and lane.strip() == "" and "lane" in args:
+        lane = None
+    result = store.update_item(
+        wi,
+        name=args.get("name"),
+        description=args.get("desc"),
+        role=args.get("role", "keep") if "role" in args else "keep",
+        lane=lane,
+        seq=args.get("seq"),
+        project=args.get("project", "keep") if "project" in args else "keep",
+        move_to=args.get("move_to"),
+        place=str(args.get("place") or "end"),
+        anchor=args.get("anchor"),
+        dry_run=_flag(args.get("dry_run")),
+        author=ctx.author,
+    )
+    if result.get("dry_run"):
+        return {"result": f"Dry run (nothing written): {format_wi(wi)} → {result['updates']}"}
+    changes = ", ".join(f"{key}={value!r}" for key, value in result["updates"].items())
+    text = f"Updated {format_wi(wi)}: {changes or 'no change'}."
+    if result.get("renumbered"):
+        text += " Siblings renumbered."
+    return {"result": text}
+
+
+def _cmd_cancel(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    store = ctx.store
+    _require(command, args, "wi")
+    result = store.cancel_item(
+        parse_wi(args["wi"]), notes=args.get("notes"), author=ctx.author
+    )
+    cancelled = result["cancelled"]
+    if len(cancelled) <= 1:
+        return {"result": f"{format_wi(result['wi_number'])} is cancelled."}
+    others = [wi for wi in cancelled if wi != result["wi_number"]]
+    return {
+        "result": f"{format_wi(result['wi_number'])} and {len(others)} unfinished "
+        f"descendant(s) are cancelled ({', '.join(format_wi(wi) for wi in others[:6])}…)."
+    }
+
+
+def _check_current(ctx: ToolContext, wi: int) -> None:
+    if ctx.current_wi and wi != ctx.current_wi:
+        raise WbsError(
+            f"Error: {format_wi(wi)} is not assigned to this session "
+            f"(current: {format_wi(ctx.current_wi)})."
+        )
+
+
+def _cmd_complete(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    store = ctx.store
+    if args.get("wi") is None:
+        args["wi"] = ctx.current_wi
+    _require(command, args, "wi")
+    wi = parse_wi(args["wi"])
+    _check_current(ctx, wi)
+    row = store.get(wi)
+    if row and row["status"] in ("CLS", "CAN"):
+        return {"result": f"{format_wi(wi)} is already closed as {row['status'].lower()}."}
+    store.close_item(wi, notes=args.get("notes"), author=ctx.author)
+    _notify_closed(ctx, wi)
+    return {
+        "result": f"{format_wi(wi)} closed as completed. Your run ends here; "
+        "the scheduler will assign the next item on this lane.",
+        "wi_closed": True,
+    }
+
+
+def _cmd_review(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    store = ctx.store
+    if args.get("wi") is None:
+        args["wi"] = ctx.current_wi
+    _require(command, args, "wi")
+    wi = parse_wi(args["wi"])
+    _check_current(ctx, wi)
+    passed = _flag(args.get("passed"), default=None)  # type: ignore[arg-type]
+    if passed is None:
+        raise WbsError(
+            'Error: wbs.review needs "passed" (true or false). Example: '
+            '{cmd:"review", args:{wi:424, passed:false, notes:"缺少错误处理"}}'
+        )
+    result = store.review_item(
+        wi, passed=bool(passed), notes=args.get("notes"), author=ctx.author
+    )
+    _notify_closed(ctx, wi)
+    verdict = "passed" if result["review_result"] == "passed" else "rejected"
+    text = f"{format_wi(wi)} review {verdict}."
+    if result["iteration_copies"]:
+        copies = ", ".join(format_wi(c) for c in result["iteration_copies"][:6])
+        text += f" Copied the segment for iteration: {copies}."
+    text += " Your run ends here."
+    return {"result": text, "wi_closed": True}
+
+
+def _notify_closed(ctx: ToolContext, wi: int) -> None:
+    if ctx.on_wi_closed is not None:
+        try:
+            ctx.on_wi_closed(wi)
+        except Exception:  # pragma: no cover - scheduler bookkeeping
+            pass
+
+
+def _cmd_template_list(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    templates = wi_templates.discover_templates()
+    if not templates:
+        return {
+            "result": "No templates. Create ~/.config/trilobite/wi_template/<id>.yaml "
+            "(an example.yaml is seeded automatically)."
+        }
+    lines = [f"templates ({len(templates)}):"]
+    for template in templates:
+        params = ", ".join(
+            f"{p['name']}{'*' if p['required'] else ''}" for p in template["params"]
+        )
+        line = f"  {template['id']:<24} {template['name']}"
+        if params:
+            line += f"   params: {params}"
+        if template["errors"]:
+            line += f"   [INVALID: {template['errors'][0]}]"
+        lines.append(line)
+    return {"result": "\n".join(lines)}
+
+
+def _cmd_template_apply(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    _require(command, args, "template")
+    parent = parse_wi(args["parent"]) if args.get("parent") not in (None, "") else None
+    result = wi_templates.instantiate(
+        ctx.store,
+        str(args["template"]),
+        values=args.get("values") or {},
+        parent=parent,
+        place=str(args.get("place") or "end"),
+        anchor=parse_wi(args["anchor"]) if args.get("anchor") not in (None, "") else None,
+        project=args.get("project"),
+        dry_run=_flag(args.get("dry_run")),
+    )
+    if result.get("dry_run"):
+        return {"result": _describe_plan(ctx.store, result)}
+    created = result["created"]
+    return {
+        "result": f"Created {format_wi(created[0])}…{format_wi(created[-1])} "
+        f"({len(created)} items) from template. Scheduler picks them up when their turn comes."
+    }
+
+
+def _cmd_project_list(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    projects = ctx.store.projects()
+    if not projects:
+        return {
+            "result": 'No projects yet. Create one in the sidebar, or omit "project" to '
+            "build an unassigned tree."
+        }
+    counts: dict[str, int] = {}
+    for row in ctx.store._rows():  # noqa: SLF001 - same package, small table
+        if row.get("project_id"):
+            counts[row["project_id"]] = counts.get(row["project_id"], 0) + 1
+    import os
+
+    lines = [f"projects ({len(projects)}):"]
+    for project in projects:
+        work_dir = project.get("working_dir") or "(none)"
+        missing = "" if os.path.isdir(work_dir) else "   [missing dir]"
+        lines.append(
+            f"  {project.get('id', '')[:12]:<12}  {project.get('name', ''):<18} "
+            f"{work_dir:<24} WIs: {counts.get(project.get('id'), 0)}{missing}"
+        )
+    lines.append("Pass any of: full id, unique id prefix, or exact project name.")
+    return {"result": "\n".join(lines)}
+
+
+_HANDLERS: dict[str, Callable[[ToolContext, Command, dict], dict]] = {
+    "get": _cmd_get,
+    "list": _cmd_list,
+    "create": _cmd_create,
+    "update": _cmd_update,
+    "cancel": _cmd_cancel,
+    "complete": _cmd_complete,
+    "review": _cmd_review,
+    "template.list": _cmd_template_list,
+    "template.apply": _cmd_template_apply,
+    "project.list": _cmd_project_list,
+}
+
+
+def dispatch_json(ctx: ToolContext, raw_arguments: str | dict | None) -> dict[str, Any]:
+    """Entry point used by Agent: parse the raw JSON arguments then dispatch."""
+    if isinstance(raw_arguments, str):
+        try:
+            payload = json.loads(raw_arguments or "{}")
+        except json.JSONDecodeError:
+            return {"result": 'Error: arguments must be a JSON object, e.g. {"cmd":"help"}.'}
+    elif isinstance(raw_arguments, dict):
+        payload = raw_arguments
+    else:
+        payload = {}
+    if not isinstance(payload, dict):
+        return {"result": 'Error: arguments must be a JSON object, e.g. {"cmd":"help"}.'}
+    try:
+        return dispatch(ctx, payload.get("cmd"), payload.get("args"))
+    except WbsError as e:
+        return {"result": str(e)}
+    except Exception as e:  # pragma: no cover - defensive
+        return {"result": f"Error: wbs {payload.get('cmd')!r} failed: {e}"}
+
+
+__all__ = [
+    "COMMANDS",
+    "MAIN",
+    "MAX_DEPTH",
+    "ToolContext",
+    "WBS",
+    "available_commands",
+    "dispatch",
+    "dispatch_json",
+    "render_all",
+    "render_command",
+    "render_overview",
+]

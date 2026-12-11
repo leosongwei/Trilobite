@@ -39,6 +39,7 @@ DEFAULT_CONFIG = {
     "skill_dirs": [],
     "allowed_dirs": [],
     "max_stream_retries": 10,
+    "max_auto_sessions": 4,
     "models": [],
     "default_model": "",
     "default_vl_model": "",

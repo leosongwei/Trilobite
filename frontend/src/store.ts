@@ -1,6 +1,25 @@
 import { computed, reactive } from 'vue'
-import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption } from './types'
+import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption, WbsItem, WbsTodo, WbsTemplate, WbsProject, WbsState } from './types'
 import * as api from './api'
+
+/** Main area view: the chat, the file manager, or the Work Items (WBS) panel. */
+export type MainView = 'chat' | 'files' | 'wbs'
+
+// Everything the WBS panel renders from. Loaded in one round trip so the tree,
+// the to-do buckets and the scheduler status never disagree about a version.
+interface WbsSlice {
+  /** Store version the loaded data belongs to (the poll compares it). */
+  version: number
+  enabled: boolean
+  dbHealth: WbsState['db_health'] | null
+  items: WbsItem[]
+  todo: WbsTodo | null
+  templates: WbsTemplate[]
+  projects: WbsProject[]
+  state: WbsState | null
+  loading: boolean
+  error: string
+}
 
 interface State {
   sessions: Session[]
@@ -33,6 +52,14 @@ interface State {
   sealed: boolean
   subagentType: string | null
   subagentDescription: string
+  // Which panel fills the main area. Single source of truth: the sidebar and
+  // the file manager's Back button both set it.
+  view: MainView
+  wbs: WbsSlice
+  // Bumped after every WBS load so the panel re-renders derived trees.
+  wbsTick: number
+  // Work item the panel has selected (detail pane).
+  wbsSelected: number | null
 }
 
 const state = reactive<State>({
@@ -54,6 +81,21 @@ const state = reactive<State>({
   sealed: false,
   subagentType: null,
   subagentDescription: '',
+  view: 'chat',
+  wbs: {
+    version: -1,
+    enabled: false,
+    dbHealth: null,
+    items: [],
+    todo: null,
+    templates: [],
+    projects: [],
+    state: null,
+    loading: false,
+    error: '',
+  },
+  wbsTick: 0,
+  wbsSelected: null,
 })
 
 // Whether the current session's model supports visual input. Derived from the
@@ -760,6 +802,117 @@ function ensureSessionPolling(intervalMs: number = POLL_MS_FOREGROUND) {
   }, intervalMs)
 }
 
+// ── Work Items (WBS) ────────────────────────────────────────────────────────
+// The panel is a window onto scheduler-owned state (the agent writes in the
+// backend too), so it polls: a cheap /state call every few seconds, and a full
+// reload only when the store version changed - i.e. an item or a note was
+// written, by this tab, another one, or a worker session.
+const WBS_POLL_MS = 3000
+
+let wbsPollTimer: ReturnType<typeof setInterval> | null = null
+
+async function fetchWbsState(since?: number): Promise<WbsState> {
+  const s = await api.getWbsState(since)
+  state.wbs.state = s
+  state.wbs.version = s.version
+  state.wbs.enabled = s.scheduler_enabled
+  state.wbs.dbHealth = s.db_health
+  return s
+}
+
+// One round trip for the whole panel: tree list, to-do buckets, templates and
+// projects, plus the scheduler state they belong to.
+async function fetchWbsAll(): Promise<void> {
+  state.wbs.loading = true
+  try {
+    const [wbsState, items, todo, templates, projects] = await Promise.all([
+      api.getWbsState(state.wbs.version >= 0 ? state.wbs.version : undefined),
+      api.getWbsItems(),
+      api.getWbsTodo(),
+      api.getWbsTemplates(),
+      api.getWbsProjects(),
+    ])
+    state.wbs.state = wbsState
+    state.wbs.version = wbsState.version
+    state.wbs.enabled = wbsState.scheduler_enabled
+    state.wbs.dbHealth = wbsState.db_health
+    state.wbs.items = items
+    state.wbs.todo = todo
+    state.wbs.templates = templates
+    state.wbs.projects = projects
+    state.wbs.error = ''
+  } catch (e) {
+    state.wbs.error = e instanceof Error ? e.message : String(e)
+  } finally {
+    state.wbs.loading = false
+    state.wbsTick++
+  }
+}
+
+async function wbsPollOnce(): Promise<void> {
+  const before = state.wbs.version
+  try {
+    const s = await fetchWbsState(before)
+    if (s.version !== before) await fetchWbsAll()
+  } catch {
+    // transient error; the next tick retries
+  }
+}
+
+function ensureWbsPolling() {
+  if (wbsPollTimer !== null) return
+  void wbsPollOnce()
+  wbsPollTimer = setInterval(() => void wbsPollOnce(), WBS_POLL_MS)
+}
+
+function stopWbsPolling() {
+  if (wbsPollTimer !== null) {
+    clearInterval(wbsPollTimer)
+    wbsPollTimer = null
+  }
+}
+
+async function loadWbsItem(wi: number): Promise<WbsItem> {
+  const item = await api.getWbsItem(wi)
+  state.wbsSelected = wi
+  return item
+}
+
+async function setWbsScheduler(enabled: boolean): Promise<void> {
+  await api.setWbsScheduler(enabled)
+  state.wbs.enabled = enabled
+  await fetchWbsAll()
+}
+
+// Mutations go through here so every one of them ends with a reload: the
+// backend renumbers/rewrites neighbours, so a local patch would be wrong.
+// A dry run changed nothing, so it skips the reload.
+async function wbsWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const res = await fn()
+  const dryRun = !!res && typeof res === 'object' && (res as { dry_run?: boolean }).dry_run
+  if (!dryRun) await fetchWbsAll()
+  return res
+}
+
+const wbsMutations = {
+  createWbsItems: (body: api.WbsItemsBody) => wbsWrite(() => api.createWbsItems(body)),
+  createWbsTree: (body: api.WbsItemsBody) => wbsWrite(() => api.createWbsTree(body)),
+  createWbsChildren: (wi: number, body: api.WbsItemsBody) =>
+    wbsWrite(() => api.createWbsChildren(wi, body)),
+  patchWbsItem: (wi: number, body: api.WbsUpdateBody) => wbsWrite(() => api.patchWbsItem(wi, body)),
+  moveWbsItem: (wi: number, body: Parameters<typeof api.moveWbsItem>[1]) =>
+    wbsWrite(() => api.moveWbsItem(wi, body)),
+  closeWbsItem: (wi: number, notes?: string) => wbsWrite(() => api.closeWbsItem(wi, notes)),
+  cancelWbsItem: (wi: number, notes?: string) => wbsWrite(() => api.cancelWbsItem(wi, notes)),
+  reviewWbsItem: (wi: number, passed: boolean, notes?: string) =>
+    wbsWrite(() => api.reviewWbsItem(wi, passed, notes)),
+  retryWbsItem: (wi: number) => wbsWrite(() => api.retryWbsItem(wi)),
+  commentWbsItem: (wi: number, text: string) => wbsWrite(() => api.commentWbsItem(wi, text)),
+  deleteWbsItem: (wi: number) => wbsWrite(() => api.deleteWbsItem(wi)),
+  applyWbsTemplate: (templateId: string, body: Parameters<typeof api.applyWbsTemplate>[1]) =>
+    wbsWrite(() => api.applyWbsTemplate(templateId, body)),
+}
+
 export function useStore() {
   async function loadSessions() {
     const [list, projects, models] = await Promise.all([api.getSessions(), api.getProjects(), api.getModels()])
@@ -769,8 +922,30 @@ export function useStore() {
     ensureSessionPolling()
   }
 
+  async function loadWbsState() {
+    await fetchWbsState()
+    state.wbsTick++
+  }
+
+  async function loadWbs() {
+    await fetchWbsAll()
+  }
+
+  async function loadWbsProjects() {
+    state.wbs.projects = await api.getWbsProjects()
+    state.wbsTick++
+  }
+
+  async function loadWbsTemplates() {
+    state.wbs.templates = await api.getWbsTemplates()
+    state.wbsTick++
+  }
+
   async function selectSession(id: string) {
     state.currentSession = id
+    // Picking a session always means looking at it: leave the file manager or
+    // the WBS panel.
+    state.view = 'chat'
     closeTurn()
     state.chatItems = []
     state.statusText = null
@@ -987,5 +1162,14 @@ export function useStore() {
     interruptSubagent,
     revert,
     fork,
+    loadWbsState,
+    loadWbs,
+    loadWbsItem,
+    loadWbsProjects,
+    loadWbsTemplates,
+    setWbsScheduler,
+    ensureWbsPolling,
+    stopWbsPolling,
+    ...wbsMutations,
   }
 }

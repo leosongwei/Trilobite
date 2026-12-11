@@ -38,6 +38,7 @@ from src.trilobite.tool_call import (
     ALL_TOOLS,
     SLEEP_UNTIL_DEF,
     TASK_TOOL_DEF,
+    WBS_TOOL_DEF,
 )
 
 #: every concrete tool name, in :data:`~src.trilobite.tool_call.ALL_TOOLS`
@@ -81,6 +82,12 @@ class AgentPermission(ABC):
     #: while the parent waits on its result.
     exposes_sleep: bool = False
 
+    #: additional virtual tool definitions advertised on top of the concrete
+    #: ones (the ``wbs`` work-item tool). Declaring a definition here also
+    #: allows it through :meth:`intercept`; the sub-command visibility inside
+    #: the tool is decided per session kind (see ``wbs_tools``).
+    extra_tool_defs: tuple[dict, ...] = ()
+
     def filter_definitions(self, enable_vl: bool = False) -> list[dict]:
         """Tool definitions to send to the LLM for this policy."""
         advertised = set(self.advertised_tool_names or self.tool_names)
@@ -89,6 +96,7 @@ class AgentPermission(ABC):
             defs.append(TASK_TOOL_DEF)
         if self.exposes_sleep:
             defs.append(SLEEP_UNTIL_DEF)
+        defs.extend(self.extra_tool_defs)
         return defs
 
     def intercept(self, tool_name: str) -> str | None:
@@ -105,6 +113,8 @@ class AgentPermission(ABC):
             return None
         if tool_name == SLEEP_TOOL_NAME and self.exposes_sleep:
             return None
+        if tool_name in {d["function"]["name"] for d in self.extra_tool_defs}:
+            return None
         return self.block_message.format(tool=tool_name)
 
 
@@ -118,6 +128,7 @@ class PrimaryPermission(AgentPermission):
     tool_names = ALL_TOOL_NAMES
     exposes_task = True
     exposes_sleep = True
+    extra_tool_defs = (WBS_TOOL_DEF,)
 
 
 class ExploreSubagentPermission(AgentPermission):
@@ -144,3 +155,21 @@ class GeneralSubagentPermission(AgentPermission):
     tool_names = ("read", "glob", "grep", "edit", "write", "bash", "skill")
 
     block_message = "Error: {tool} tool is not available to subagents."
+
+
+class WbsAgentPermission(AgentPermission):
+    """A WBS auto session: full file tools plus the ``wbs`` command tool.
+
+    Same tool definition as the primary session -- the difference is inside
+    the tool: a WBS session only sees ``help``/``get``/``list``/``complete``/
+    ``review``. It may spawn subagents (``task``) but must not suspend itself
+    (there is no autonomous time; the scheduler owns the clock).
+    """
+
+    tool_names = ALL_TOOL_NAMES
+    advertised_tool_names = ALL_TOOL_NAMES
+    extra_tool_defs = (WBS_TOOL_DEF,)
+    exposes_task = True
+    exposes_sleep = False
+
+    block_message = "Error: {tool} tool is not available to a WBS session."

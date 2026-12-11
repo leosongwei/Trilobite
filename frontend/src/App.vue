@@ -29,15 +29,16 @@
     <main class="main">
       <button class="menu-toggle" @click="sidebarOpen = true"><span class="ms ms-menu"></span></button>
       <FileManager
-        v-if="showFiles && state.currentSession"
+        v-if="state.view === 'files' && state.currentSession"
         :session-id="state.currentSession"
         :file="openedFile"
         :root-info="rootInfoMap"
         :base="diffBase"
-        @close="showFiles = false"
+        @close="state.view = 'chat'"
         @file-saved="(dir) => sidebarRef?.reloadTreeDir(dir)"
         @update:base="(b) => { diffBase = b }"
       />
+      <WbsView v-else-if="state.view === 'wbs'" />
       <template v-else>
         <div v-if="state.isSubagent" class="subagent-bar">
           <button class="back-btn" @click="goParent"><span class="ms ms-back"></span> parent</button>
@@ -77,13 +78,14 @@ import ChatView from './components/ChatView.vue'
 import ChatInput from './components/ChatInput.vue'
 import TokenBar from './components/TokenBar.vue'
 import FileManager from './components/FileManager.vue'
+import WbsView from './components/WbsView.vue'
 import type { RootInfo } from './components/FileManager.vue'
 import type { OpenFilePayload } from './components/FileTree.vue'
 import type { PendingRequest } from './types'
 import { findSessionRoot } from './utils/sessions'
 import { startFaviconSync } from './utils/favicon'
 
-const { state, loadSessions, approveRequest, rejectRequest, selectSession } = useStore()
+const { state, loadSessions, approveRequest, rejectRequest, selectSession, ensureWbsPolling, stopWbsPolling } = useStore()
 
 // The current session's full record from the session poll; a session
 // suspended via sleep_until carries has_sleep/sleep_until which the
@@ -110,7 +112,6 @@ const sidebarOpen = ref(false)
 // Sidebar width, draggable on desktop and persisted across reloads. On mobile
 // the CSS overrides the width (drawer) and the resizer is hidden.
 const sidebarWidth = ref(Number(localStorage.getItem('trilobite.sidebarWidth')) || 260)
-const showFiles = ref(false)
 const sidebarRef = ref<InstanceType<typeof SessionSidebar> | null>(null)
 const openedFile = ref<OpenFilePayload | null>(null)
 // Diff base ref, shared by the sidebar tree (change highlighting) and the file
@@ -167,7 +168,7 @@ function openRequestsList() {
 // Clicking a file in the sidebar tree opens it in the file manager view.
 function handleOpenFile(f: OpenFilePayload) {
   openedFile.value = f
-  showFiles.value = true
+  state.view = 'files'
   sidebarOpen.value = false
 }
 
@@ -215,10 +216,17 @@ function goParent() {
 
 watch(() => state.currentSession, () => {
   sidebarOpen.value = false
-  showFiles.value = false
+  state.view = 'chat'
   openedFile.value = null
   diffBase.value = ''
   for (const k of Object.keys(rootInfoMap)) delete rootInfoMap[k]
+})
+
+// The WBS panel is a view onto scheduler-owned state, so it polls while it is
+// on screen and stops as soon as the user navigates away.
+watch(() => state.view, (view) => {
+  if (view === 'wbs') ensureWbsPolling()
+  else stopWbsPolling()
 })
 
 async function init() {

@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -53,14 +54,24 @@ from src.trilobite.projects import (
     load_projects,
     rename_project as projects_rename,
 )
+from src.trilobite.concurrency import create_limiter
+from src.trilobite.jsonio import write_json_atomic
 from src.trilobite.timer import TimerService
 from src.trilobite.version import get_version as get_pkg_version
+from src.trilobite.wbs_db import open_database
+from src.trilobite.wbs_scheduler import WorkItemScheduler
+from src.trilobite.wbs_store import WbsError, WorkItemStore, format_wi, parse_wi
+from src.trilobite import wi_templates
 
 app = FastAPI(title="Trilobite")
 
 agents: dict[str, Agent] = {}
 config: dict = {}
 timer_service: TimerService | None = None
+limiter = None
+wbs_store: WorkItemStore | None = None
+wbs_scheduler: WorkItemScheduler | None = None
+wbs_health: dict = {"status": "ok", "detail": "", "at": 0.0}
 
 #: Max file size the file manager will read/diff/save (bytes). Larger files
 #: are refused and the agent's read tool (paged) is the suggested fallback.
@@ -215,18 +226,41 @@ def _save_attachment(session_dir: Path, att) -> Image:
 
 @app.on_event("startup")
 async def startup():
-    global config, timer_service
+    global config, timer_service, limiter, wbs_store, wbs_scheduler, wbs_health
     config = init_config()
+    limiter = create_limiter(config)
     # Reload persisted sleep_until suspensions and resume the tick loop.
     timer_service = TimerService(get_sessions_dir(), _get_or_create_agent)
     timer_service.load_all()
     timer_service.start()
 
+    # Work items: open/repair the database, then start the scheduler. The
+    # scheduler is paused by default (scheduler_enabled lives in the db).
+    db, wbs_health = open_database()
+    wbs_store = WorkItemStore(db, list_projects=lambda: load_projects(get_sessions_dir()))
+    wi_templates.ensure_template_dir()
+    wbs_scheduler = WorkItemScheduler(
+        store=wbs_store,
+        sessions_dir=get_sessions_dir(),
+        config=config,
+        get_agent=_get_or_create_agent,
+        create_session=create_wbs_session,
+        limiter=limiter,
+        db_health=wbs_health,
+    )
+    await wbs_scheduler.reconcile()
+    wbs_scheduler.start()
+
 
 @app.on_event("shutdown")
 async def shutdown():
+    if wbs_scheduler is not None:
+        await wbs_scheduler.shutdown()
     if timer_service is not None:
         await timer_service.shutdown()
+    if wbs_store is not None:
+        wbs_store.db.checkpoint_and_backup()
+        wbs_store.db.close()
 
 
 @app.get("/api/cwd")
@@ -269,6 +303,12 @@ async def list_sessions():
                     info["history_length"] = len(agent.history) if agent else 0
                     info["model"] = agent._model_name if agent else resolve_model_name(config, info.get("model"))
                     info["sealed"] = agent.is_sealed() if agent else bool(info.get("subagent_type"))
+                    # WBS lane sessions show their lane/role badge and the WI
+                    # they are working on in the sidebar.
+                    if info.get("wbs_role"):
+                        info["wbs_current_wi"] = (
+                            agent._wbs_current_wi if agent else None
+                        )
                     # A session suspended via sleep_until shows the sidebar's
                     # blue dot and sorts to the top; the target time feeds the
                     # tooltip. Suspended sessions can also be woken from the
@@ -289,23 +329,100 @@ async def list_sessions():
     return result
 
 
-@app.post("/api/sessions")
-async def create_session(req: SessionCreate):
+def create_session_internal(
+    name: str,
+    working_dir: str | Path,
+    *,
+    mode: str = "normal",
+    project_id: str | None = None,
+    wbs_role: str | None = None,
+    wbs_lane: str | None = None,
+    wbs_owner_wi: int | None = None,
+    titled: bool = False,
+    session_id: str | None = None,
+) -> tuple[str, Agent]:
+    """Create a session directory + agent; shared by the API and the scheduler."""
     # The directory name is a stable UUID identifier; the human-readable name
     # lives in session.json and can be renamed freely without moving files.
-    session_id = uuid.uuid4().hex
+    session_id = session_id or uuid.uuid4().hex
     session_dir = get_sessions_dir() / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
 
+    info: dict = {
+        "name": name,
+        "working_dir": str(working_dir),
+        "additional_dirs": [],
+        "use_bwrap": True,
+        "created_at": time.time(),
+        "model": get_default_model_name(config),
+    }
+    if mode == "chat":
+        info["mode"] = "chat"
+    if project_id:
+        info["project_id"] = project_id
+    if wbs_role:
+        info["wbs_role"] = wbs_role
+        info["wbs_lane"] = wbs_lane or wbs_role
+        if wbs_owner_wi is not None:
+            info["wbs_owner_wi"] = wbs_owner_wi
+    if titled:
+        info["titled"] = True
+    write_json_atomic(session_dir / "session.json", info)
+
+    agent = Agent(
+        name=session_id,
+        working_dir=str(working_dir),
+        session_dir=session_dir,
+        config=config,
+        registry=agents,
+        timer_service=timer_service,
+        wbs_role=wbs_role,
+        wbs_lane=wbs_lane,
+        wbs_owner_wi=wbs_owner_wi,
+        wbs_service=wbs_scheduler,
+        limiter=limiter,
+    )
+    info["session_id"] = agent.session_id
+    write_json_atomic(session_dir / "session.json", info)
+    agents[session_id] = agent
+    return session_id, agent
+
+
+def create_wbs_session(
+    *,
+    name: str,
+    working_dir: str,
+    project_id: str | None,
+    wbs_role: str,
+    wbs_lane: str,
+    wbs_owner_wi: int | None,
+) -> tuple[str, Agent]:
+    """Session factory handed to the WBS scheduler."""
+    return create_session_internal(
+        name,
+        working_dir,
+        project_id=project_id,
+        wbs_role=wbs_role,
+        wbs_lane=wbs_lane,
+        wbs_owner_wi=wbs_owner_wi,
+        titled=True,
+    )
+
+
+@app.post("/api/sessions")
+async def create_session(req: SessionCreate):
     if req.project_id is not None:
         projects = load_projects(get_sessions_dir())
         if not any(p.get("id") == req.project_id for p in projects):
             raise HTTPException(404, "Project not found")
 
-    session_dir.mkdir(parents=True, exist_ok=True)
+    session_id = uuid.uuid4().hex
+    session_dir = get_sessions_dir() / session_id
 
     # Chat mode: a normal session whose working directory lives inside the
     # session folder itself, so no workspace needs to be chosen up front.
     if req.mode == "chat":
+        session_dir.mkdir(parents=True, exist_ok=True)
         working_dir = session_dir / "chat_files"
         working_dir.mkdir(parents=True, exist_ok=True)
         name = req.name or "Chat"
@@ -315,31 +432,13 @@ async def create_session(req: SessionCreate):
     else:
         raise HTTPException(400, "working_dir is required for normal sessions")
 
-    info = {
-        "name": name,
-        "working_dir": str(working_dir),
-        "additional_dirs": [],
-        "use_bwrap": True,
-        "created_at": time.time(),
-    }
-    if req.mode == "chat":
-        info["mode"] = "chat"
-    info["model"] = get_default_model_name(config)
-    if req.project_id:
-        info["project_id"] = req.project_id
-    (session_dir / "session.json").write_text(json.dumps(info, indent=2))
-
-    agent = Agent(
-        name=session_id,
-        working_dir=str(working_dir),
-        session_dir=session_dir,
-        config=config,
-        registry=agents,
-        timer_service=timer_service,
+    session_id, agent = create_session_internal(
+        name,
+        working_dir,
+        mode=req.mode,
+        project_id=req.project_id,
+        session_id=session_id,
     )
-    info["session_id"] = agent.session_id
-    (session_dir / "session.json").write_text(json.dumps(info, indent=2))
-    agents[session_id] = agent
     return {"status": "ok", "id": session_id, "name": name}
 
 
@@ -359,6 +458,21 @@ async def rename_session(name: str, req: RenameRequest):
 
 @app.delete("/api/sessions/{name}")
 async def delete_session(name: str):
+    # A session the WBS scheduler is using must not vanish under a running WI:
+    # refuse while its work item is unfinished, and drop the mapping otherwise.
+    if wbs_store is not None:
+        lane_row = wbs_store.lane_session_by_session(name)
+        if lane_row is not None:
+            current = (
+                wbs_store.get(lane_row["current_wi"]) if lane_row.get("current_wi") else None
+            )
+            if current is not None and current["status"] not in ("CLS", "CAN"):
+                raise HTTPException(
+                    409,
+                    "该会话是 WBS 自动会话且其工作项尚未结束；请先在 WorkItems 视图里完成或取消它",
+                )
+            wbs_store.drop_lane_session(lane_row["owner_wi"], lane_row["lane"])
+
     # Cascade: also delete child subagent sessions spawned by this one.
     sessions_dir = get_sessions_dir()
     child_names = []
@@ -496,7 +610,7 @@ def _load_session_info(session_dir: Path) -> dict:
     resolved = resolve_model_name(config, info.get("model"))
     if info.get("model") != resolved:
         info["model"] = resolved
-        (session_dir / "session.json").write_text(json.dumps(info, indent=2))
+        write_json_atomic(session_dir / "session.json", info)
     return info
 
 
@@ -535,6 +649,7 @@ def _get_or_create_agent(name: str) -> Agent:
         agent.set_additional_dirs(info.get("additional_dirs", []))
         agents[name] = agent
         return agent
+    wbs_role = info.get("wbs_role")
     agent = Agent(
         name=name,
         working_dir=info["working_dir"],
@@ -542,13 +657,23 @@ def _get_or_create_agent(name: str) -> Agent:
         config=config,
         session_id=info.get("session_id"),
         registry=agents,
-        timer_service=timer_service,
+        timer_service=timer_service if not wbs_role else None,
         model_name=info.get("model"),
         use_bwrap=info.get("use_bwrap", True),
+        wbs_role=wbs_role,
+        wbs_lane=info.get("wbs_lane"),
+        wbs_owner_wi=info.get("wbs_owner_wi"),
+        wbs_service=wbs_scheduler if wbs_role else None,
+        limiter=limiter,
     )
     agent.set_additional_dirs(info.get("additional_dirs", []))
     agent.restore_persisted_tokens(info)
     agents[name] = agent
+    if wbs_role:
+        lane = info.get("wbs_lane") or wbs_role
+        row = wbs_store.get_lane_session(info.get("wbs_owner_wi"), lane) if wbs_store else None
+        if row and row.get("current_wi"):
+            agent.set_wbs_current_wi(row["current_wi"])
     return agent
 
 
@@ -788,6 +913,16 @@ async def interrupt_session(name: str):
     agent = _get_or_create_agent(name)
     if agent.is_running():
         agent.interrupt()
+        # A WBS lane interrupted by the user must not be nudged back to life:
+        # mark the item as interrupted and park the lane until a human retries
+        # or cancels it from the todo panel.
+        if wbs_store is not None and agent.kind == "wbs":
+            lane_row = wbs_store.lane_session_by_session(name)
+            if lane_row is not None and lane_row.get("current_wi"):
+                wbs_store.set_lane_session_state(
+                    lane_row["owner_wi"], lane_row["lane"], "stopped"
+                )
+                wbs_store.set_attention(lane_row["current_wi"], "interrupted", "用户中断")
         return {"status": "ok"}
     if timer_service is not None and timer_service.is_sleeping(name):
         await timer_service.abort(name)
@@ -1038,6 +1173,431 @@ async def debug_icons():
     if not path.is_file():
         raise HTTPException(404, "debug-icons.html not found — rebuild the frontend (npm run build)")
     return HTMLResponse(path.read_text(encoding="utf-8"))
+
+
+# ── work items (WBS) ───────────────────────────────────────────────────────
+# The whole tree lives in one SQLite database and is driven by the scheduler:
+# these endpoints are the UI's fine-grained access, while the agent gets the
+# coarse one through the ``wbs`` tool. Both funnel into the same store methods.
+
+class WbsItemsRequest(BaseModel):
+    parent_wi: int | None = None
+    project: str | None = None
+    place: str = "end"
+    anchor: int | None = None
+    items: list[dict] | None = None
+    dry_run: bool = False
+    work_dir: str | None = None
+
+
+class WbsUpdateRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    role: str | None = None
+    lane: str | None = None
+    sequence_num: int | None = None
+    project_id: str | None = None
+    move_to: int | None = None
+    place: str | None = None
+    anchor: int | None = None
+    dry_run: bool = False
+
+
+class WbsActionRequest(BaseModel):
+    notes: str | None = None
+    passed: bool | None = None
+
+
+class WbsTemplateApplyRequest(BaseModel):
+    values: dict = {}
+    parent_wi: int | None = None
+    project: str | None = None
+    place: str = "end"
+    anchor: int | None = None
+    dry_run: bool = False
+
+
+class WbsSchedulerRequest(BaseModel):
+    enabled: bool
+
+
+class WbsCommentRequest(BaseModel):
+    text: str
+
+
+def _wbs_store() -> WorkItemStore:
+    if wbs_store is None:
+        raise HTTPException(503, "WBS is not initialised yet")
+    return wbs_store
+
+
+def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None) -> dict:
+    """Project a database row into the shape the frontend consumes."""
+    wi = row["wi_number"]
+    item = {
+        "wi_number": wi,
+        "display": format_wi(wi),
+        "parent_wi": row.get("parent_wi"),
+        "sequence_num": row["sequence_num"],
+        "name": row["name"],
+        "description": row.get("description") or "",
+        "role": row.get("role"),
+        "lane": row.get("lane"),
+        "lane_effective": row.get("lane") or row.get("role"),
+        "status": row["status"],
+        "is_atomic": store.is_atomic(wi),
+        "is_review_wi": bool(row.get("is_review_wi")),
+        "review_result": row.get("review_result"),
+        "project_id": row.get("project_id"),
+        "project_name": store.project_name(row.get("project_id")),
+        "iteration": row.get("iteration") or 0,
+        "iteration_of": row.get("iteration_of"),
+        "attention": row.get("attention"),
+        "attempts": row.get("attempts") or 0,
+        "last_error": row.get("last_error"),
+        "create_time": row.get("create_time"),
+        "start_time": row.get("start_time"),
+        "complete_time": row.get("complete_time"),
+        "updated_at": row.get("updated_at"),
+        "sessions": [
+            {
+                "role": session["role"],
+                "lane": session["lane"],
+                "session_id": session["session_id"],
+                "state": session["state"],
+                "current_wi": session["current_wi"],
+            }
+            for session in store.lane_sessions_of(wi)
+        ],
+        "ready": bool(ready_ids and wi in ready_ids),
+    }
+    if item["parent_wi"]:
+        peers = [
+            sibling["wi_number"]
+            for sibling in store.children_of(item["parent_wi"])
+            if sibling["sequence_num"] == row["sequence_num"] and sibling["wi_number"] != wi
+        ]
+        item["parallel_peers"] = peers
+    else:
+        item["parallel_peers"] = []
+    return item
+
+
+def _ready_ids(store: WorkItemStore) -> set[int]:
+    ready, _ = store._readiness()
+    return {row["wi_number"] for row in ready}
+
+
+@app.get("/api/wbs/state")
+async def wbs_state(since: int | None = None):
+    store = _wbs_store()
+    state = wbs_scheduler.state() if wbs_scheduler is not None else {"version": store.version()}
+    state["since"] = since
+    return state
+
+
+@app.post("/api/wbs/scheduler")
+async def wbs_scheduler_toggle(req: WbsSchedulerRequest):
+    _wbs_store().set_scheduler_enabled(req.enabled)
+    return {"status": "ok", "enabled": req.enabled}
+
+
+@app.get("/api/wbs/projects")
+async def wbs_projects():
+    store = _wbs_store()
+    counts: dict[str, int] = {}
+    for row in store._rows():
+        pid = row.get("project_id")
+        if pid:
+            counts[pid] = counts.get(pid, 0) + 1
+    projects = []
+    for project in load_projects(get_sessions_dir()):
+        work_dir = project.get("working_dir") or ""
+        projects.append(
+            {
+                "id": project.get("id"),
+                "name": project.get("name"),
+                "working_dir": work_dir,
+                "wi_count": counts.get(project.get("id"), 0),
+                "exists": bool(work_dir) and os.path.isdir(work_dir),
+            }
+        )
+    return projects
+
+
+@app.get("/api/wbs/templates")
+async def wbs_templates():
+    return wi_templates.discover_templates()
+
+
+@app.post("/api/wbs/templates/{template_id:path}/apply")
+async def wbs_template_apply(template_id: str, req: WbsTemplateApplyRequest):
+    store = _wbs_store()
+    try:
+        return wi_templates.instantiate(
+            store,
+            template_id,
+            values=req.values,
+            parent=req.parent_wi,
+            place=req.place,
+            anchor=req.anchor,
+            project=req.project,
+            dry_run=req.dry_run,
+        )
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/wbs/items")
+async def wbs_items(
+    name: str | None = None,
+    status: str | None = None,
+    role: str | None = None,
+    lane: str | None = None,
+    project: str | None = None,
+    parent_wi: int | None = None,
+    is_atomic: bool | None = None,
+    limit: int = 500,
+    offset: int = 0,
+):
+    store = _wbs_store()
+    parent: Any = parent_wi if parent_wi is not None else "any"
+    statuses = [s.strip().upper() for s in status.split(",")] if status else None
+    try:
+        rows = store.list_items(
+            parent=parent,
+            name=name,
+            status=statuses,
+            role=role,
+            lane=lane,
+            project=project,
+            atomic_only=bool(is_atomic),
+            limit=limit,
+            offset=offset,
+        )
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+    ready = _ready_ids(store)
+    return [_wbs_item(store, row, ready) for row in rows]
+
+
+@app.get("/api/wbs/tree")
+async def wbs_tree(project_id: str | None = None, root_wi: int | None = None, depth: int = 10):
+    store = _wbs_store()
+    ready = _ready_ids(store)
+
+    def walk(wi: int, level: int) -> dict:
+        row = store.must_get(wi)
+        item = _wbs_item(store, row, ready)
+        item["children"] = [
+            walk(child["wi_number"], level - 1) for child in store.children_of(wi)
+        ] if level > 0 else []
+        return item
+
+    roots = [root_wi] if root_wi else [r["wi_number"] for r in store.children_of(None)]
+    out = []
+    for root in roots:
+        row = store.get(root)
+        if row is None:
+            continue
+        if project_id and row.get("project_id") != project_id:
+            continue
+        out.append(walk(root, depth))
+    return out
+
+
+@app.get("/api/wbs/items/{wi}")
+async def wbs_item(wi: str):
+    store = _wbs_store()
+    try:
+        wi_number = parse_wi(wi)
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+    if store.get(wi_number) is None:
+        raise HTTPException(404, "Work item not found")
+    ready = _ready_ids(store)
+    row = store.inspect(wi_number, with_notes=True, depth=2)
+    item = _wbs_item(store, row, ready)
+    item["notes"] = row.get("notes", [])
+    item["lineage"] = [_wbs_item(store, parent, ready) for parent in store.lineage(wi_number)]
+    item["children"] = [_wbs_item(store, child, ready) for child in row["children"]]
+    return item
+
+
+@app.post("/api/wbs/items")
+async def wbs_create_item(req: WbsItemsRequest):
+    store = _wbs_store()
+    if not req.items:
+        raise HTTPException(400, "items is required")
+    try:
+        return store.create_tree(
+            req.items,
+            parent=req.parent_wi,
+            place=req.place,
+            anchor=req.anchor,
+            project=req.project,
+            work_dir=req.work_dir or str(Path.cwd()),
+            dry_run=req.dry_run,
+            author="user",
+        )
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/wbs/items/{wi}/children")
+async def wbs_create_children(wi: str, req: WbsItemsRequest):
+    store = _wbs_store()
+    try:
+        parent = parse_wi(wi)
+        if not req.items:
+            raise HTTPException(400, "items is required")
+        return store.create_tree(
+            req.items,
+            parent=parent,
+            place=req.place,
+            anchor=req.anchor,
+            dry_run=req.dry_run,
+            author="user",
+        )
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/wbs/items/tree")
+async def wbs_create_tree(req: WbsItemsRequest):
+    store = _wbs_store()
+    if not req.items:
+        raise HTTPException(400, "items is required")
+    try:
+        return store.create_tree(
+            req.items,
+            parent=req.parent_wi,
+            place=req.place,
+            anchor=req.anchor,
+            project=req.project,
+            work_dir=req.work_dir or str(Path.cwd()),
+            dry_run=req.dry_run,
+            author="user",
+        )
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.patch("/api/wbs/items/{wi}")
+async def wbs_update_item(wi: str, req: WbsUpdateRequest):
+    store = _wbs_store()
+    try:
+        return store.update_item(
+            parse_wi(wi),
+            name=req.name,
+            description=req.description,
+            role=req.role if req.role is not None else "keep",
+            lane=req.lane if req.lane is not None else "keep",
+            seq=req.sequence_num,
+            project=req.project_id if req.project_id is not None else "keep",
+            dry_run=req.dry_run,
+            author="user",
+        )
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/wbs/items/{wi}/move")
+async def wbs_move_item(wi: str, req: WbsUpdateRequest):
+    store = _wbs_store()
+    if req.move_to is None:
+        raise HTTPException(400, "move_to is required")
+    try:
+        return store.update_item(
+            parse_wi(wi),
+            move_to=req.move_to,
+            place=req.place or "end",
+            anchor=req.anchor,
+            dry_run=req.dry_run,
+            author="user",
+        )
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/wbs/items/{wi}/close")
+async def wbs_close_item(wi: str, req: WbsActionRequest):
+    store = _wbs_store()
+    try:
+        return store.close_item(parse_wi(wi), notes=req.notes, author="user")
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/wbs/items/{wi}/cancel")
+async def wbs_cancel_item(wi: str, req: WbsActionRequest):
+    store = _wbs_store()
+    try:
+        return store.cancel_item(parse_wi(wi), notes=req.notes, author="user")
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/wbs/items/{wi}/review")
+async def wbs_review_item(wi: str, req: WbsActionRequest):
+    store = _wbs_store()
+    if req.passed is None:
+        raise HTTPException(400, "passed is required")
+    try:
+        return store.review_item(
+            parse_wi(wi), passed=bool(req.passed), notes=req.notes, author="user"
+        )
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/wbs/items/{wi}/retry")
+async def wbs_retry_item(wi: str):
+    store = _wbs_store()
+    try:
+        return store.retry_item(parse_wi(wi))
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/wbs/items/{wi}/comments")
+async def wbs_comment(wi: str, req: WbsCommentRequest):
+    store = _wbs_store()
+    try:
+        wi_number = parse_wi(wi)
+        store.must_get(wi_number)
+        with store.db.transaction():
+            store.add_note(wi_number, "user", "comment", req.text)
+            store.bump_version()
+        return {"status": "ok"}
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/wbs/items/{wi}")
+async def wbs_delete_item(wi: str):
+    store = _wbs_store()
+    try:
+        deleted = store.delete_subtree(parse_wi(wi))
+        return {"status": "ok", "deleted": deleted}
+    except WbsError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.get("/api/wbs/todo")
+async def wbs_todo():
+    store = _wbs_store()
+    ready = _ready_ids(store)
+    todo = store.todo()
+    return {
+        key: [_wbs_item(store, row, ready) for row in rows]
+        for key, rows in todo.items()
+    }
+
+
+@app.get("/api/wbs/events")
+async def wbs_events(limit: int = 200, wi: int | None = None):
+    return _wbs_store().recent_events(limit=limit, wi=wi)
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")

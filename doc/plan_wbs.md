@@ -349,7 +349,7 @@ CREATE INDEX idx_note_wi ON wi_notes(wi_number, id);
 
 -- lane -> session 映射（挂在 owner WI 上；一个 lane 恒对应一个 role）
 CREATE TABLE wi_lane_sessions (
-  owner_wi   INTEGER NOT NULL REFERENCES work_items(wi_number) ON DELETE CASCADE,
+  owner_wi   INTEGER NOT NULL,             -- 0 = 顶层任务列表（没有 owner WI，故无外键；删子树时显式清理）
   lane       TEXT    NOT NULL,
   role       TEXT    NOT NULL,
   session_id TEXT    NOT NULL,

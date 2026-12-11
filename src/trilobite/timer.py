@@ -43,6 +43,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
+from src.trilobite.jsonio import write_json_atomic
 
 _log = logging.getLogger(__name__)
 
@@ -255,7 +256,7 @@ class TimerService:
         try:
             info = json.loads(path.read_text()) if path.is_file() else {}
             info[SLEEP_FIELD] = wake_at
-            path.write_text(json.dumps(info, indent=2, ensure_ascii=False))
+            write_json_atomic(path, info)
         except Exception as e:
             _log.warning("sleep_until persist failed for %s: %r", name, e)
 
@@ -272,7 +273,7 @@ class TimerService:
             info = json.loads(path.read_text())
             if SLEEP_FIELD in info:
                 info.pop(SLEEP_FIELD, None)
-                path.write_text(json.dumps(info, indent=2, ensure_ascii=False))
+                write_json_atomic(path, info)
         except Exception as e:
             _log.warning("sleep_until clear failed for %s: %r", name, e)
 

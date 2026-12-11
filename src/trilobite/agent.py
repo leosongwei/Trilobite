@@ -25,6 +25,7 @@ from src.trilobite.config import (
 )
 from src.trilobite.file_access import normalize_dir, normalize_dirs
 from src.trilobite.history import MessageList, TurnsView
+from src.trilobite.jsonio import write_json_atomic
 from src.trilobite.messages import (
     CompactMarker,
     Image,
@@ -37,12 +38,15 @@ from src.trilobite.messages import (
 from src.trilobite.prompts import (
     IMAGE_READ_PROMPT,
     SYSTEM_PROMPT,
+    WBS_TOOLS_PROMPT,
     subagent_system_prompt,
+    wbs_system_prompt,
 )
 from src.trilobite.permission import (
     AgentPermission,
     ExploreSubagentPermission,
     GeneralSubagentPermission,
+    WbsAgentPermission,
     PrimaryPermission,
 )
 from src.trilobite.skills import discover_skills, format_skill_listing
@@ -331,6 +335,11 @@ class Agent:
         timer_service: Any = None,
         model_name: str | None = None,
         use_bwrap: bool = True,
+        wbs_role: str | None = None,
+        wbs_lane: str | None = None,
+        wbs_owner_wi: int | None = None,
+        wbs_service: Any = None,
+        limiter: Any = None,
     ):
         self.name = name
         self.working_dir = Path(working_dir).resolve()
@@ -380,8 +389,14 @@ class Agent:
             role_prompt = subagent_system_prompt("explore")
         elif subagent_type == "general":
             role_prompt = subagent_system_prompt("general")
+        elif wbs_role:
+            # A WBS lane session: same base prompt plus the auto-session rules
+            # (close your WI, you cannot restructure the tree, ...).
+            role_prompt = wbs_system_prompt(wbs_role)
         else:
-            role_prompt = SYSTEM_PROMPT
+            # Primary session: it is the only one that can create WIs, so it is
+            # the only one that gets the WBS discipline block.
+            role_prompt = SYSTEM_PROMPT + "\n\n" + WBS_TOOLS_PROMPT
         # Prepend a dynamic environment block (working dir, git, platform)
         # so the model knows where it is and prefers relative paths over
         # guessed absolute paths that drift outside the workspace.
@@ -424,6 +439,8 @@ class Agent:
             self._permission: AgentPermission = ExploreSubagentPermission()
         elif subagent_type == "general":
             self._permission: AgentPermission = GeneralSubagentPermission()
+        elif wbs_role:
+            self._permission: AgentPermission = WbsAgentPermission()
         else:
             self._permission: AgentPermission = PrimaryPermission()
         self._additional_dirs: list[Path] = []
@@ -474,6 +491,18 @@ class Agent:
         # -- see _deliver_sleep_results.
         self._timer_service = timer_service
         self._sleeping_until: float | None = None
+        # WBS lane ownership (set at spawn time, fixed for the session) plus the
+        # WI currently assigned by the scheduler -- the latter is runtime state:
+        # the database is the single source of truth, this mirror only feeds
+        # the ``wbs`` tool's authorization and the frontend.
+        self._wbs_role = wbs_role
+        self._wbs_lane = wbs_lane or wbs_role
+        self._wbs_owner_wi = wbs_owner_wi
+        self._wbs_service = wbs_service
+        self._wbs_current_wi: int | None = None
+        #: Global gate for automatically created sessions (subagent / WBS).
+        self._limiter = limiter
+        self._auto_slot_held = False
 
     @property
     def session_id(self) -> str:
@@ -866,10 +895,21 @@ class Agent:
 
     @property
     def kind(self) -> str:
-        """Session kind for the frontend: 'main' | 'subagent'."""
+        """Session kind for the frontend: 'main' | 'subagent' | 'wbs'."""
         if self._subagent_type is not None:
             return "subagent"
+        if self._wbs_role:
+            return "wbs"
         return "main"
+
+    @property
+    def is_auto_session(self) -> bool:
+        """True for sessions the program creates in batches (quota-counted)."""
+        return self._subagent_type is not None or self._wbs_role is not None
+
+    def set_wbs_current_wi(self, wi: int | None) -> None:
+        """Tell the session which WI it is working on (scheduler-owned state)."""
+        self._wbs_current_wi = wi
 
     def interrupt(self) -> None:
         """Hard-stop a running subagent's current work, then summarize.
@@ -1026,7 +1066,7 @@ class Agent:
             try:
                 info = json.loads(session_json.read_text())
                 info.update(updates)
-                session_json.write_text(json.dumps(info, indent=2))
+                write_json_atomic(session_json, info)
             except Exception:
                 pass
 
@@ -1053,7 +1093,7 @@ class Agent:
             return
         info["name"] = title
         info["titled"] = True
-        session_json.write_text(json.dumps(info, indent=2))
+        write_json_atomic(session_json, info)
 
     async def _send_stream_event(self, event: dict):
         await self._broker.publish(event, len(self.history.raw))
@@ -1213,6 +1253,13 @@ class Agent:
         self._task = asyncio.current_task()
         self._loop = asyncio.get_running_loop()
 
+        # Automatically created sessions (subagent / WBS lane) share one global
+        # concurrency gate. The scheduler may have reserved the slot before
+        # starting the run (_auto_slot_held); everything else queues here.
+        if self.is_auto_session and self._limiter is not None and not self._auto_slot_held:
+            await self._limiter.acquire()
+            self._auto_slot_held = True
+
         # A run starting on a suspended session is a user interrupt: the
         # user message (already appended by start()) wakes the session
         # early. Deliver the deferred sleep results -- marked as
@@ -1350,6 +1397,7 @@ class Agent:
                     # after every sibling call of the batch (stable sort):
                     # "other calls run to completion before the suspension
                     # starts" holds by construction.
+                    wi_closed = False
                     for tc in sorted(model.tool_calls, key=lambda c: c.name == "sleep_until"):
                         args = {}
                         try:
@@ -1376,6 +1424,8 @@ class Agent:
                             tool_result = await self._run_subagents(args)
                         elif tool_name == "sleep_until":
                             tool_result = await self._run_sleep_tool(args)
+                        elif tool_name == "wbs":
+                            tool_result = self._run_wbs_tool(args)
                         else:
                             # Tools are synchronous (notably bash's subprocess.run
                             # blocks). Run them in a worker thread so a long bash
@@ -1459,10 +1509,22 @@ class Agent:
                             content=tool_result["result"],
                             diff=tool_result.get("diff"),
                         ))
+                        if tool_result.get("wi_closed"):
+                            # The work item is closed: the rest of the batch
+                            # still finishes (its results are persisted with
+                            # this one), but no further upstream request is
+                            # made -- the scheduler owns what happens next.
+                            wi_closed = True
 
                 else:
                     self.history.save()
                     current_model_persisted = True
+
+                if wi_closed:
+                    # A closed WI ends this run without another model turn.
+                    self._final_state = "completed"
+                    self._final_result = "work item closed"
+                    break
 
                 # ── compaction handling after the turn ──
                 if self._need_compact and model.tool_calls:
@@ -1623,6 +1685,9 @@ class Agent:
             self.history.close_model()
             self._broker.set_running(False)
             self._task = None
+            if self._auto_slot_held and self._limiter is not None:
+                self._auto_slot_held = False
+                self._limiter.release()
 
     async def steer(self, message: str):
         """Append a steering user message mid-run.
@@ -1750,7 +1815,7 @@ class Agent:
             "use_bwrap": self._use_bwrap,
             "created_at": time.time(),
         }
-        (child_dir / "session.json").write_text(json.dumps(info, indent=2))
+        write_json_atomic(child_dir / "session.json", info)
         child = Agent(
             name=child_name,
             working_dir=str(self.working_dir),
@@ -1763,6 +1828,7 @@ class Agent:
             depth=self._depth + 1,
             model_name=self._model_name,
             use_bwrap=self._use_bwrap,
+            limiter=self._limiter,
         )
         child.set_additional_dirs([str(d) for d in self._additional_dirs])
         child.add_user_message(prompt)
@@ -1885,6 +1951,29 @@ class Agent:
         await self._deliver_sleep_results(wake_at, SLEEP_ABORTED)
         await self._send_stream_event({"type": "sleep_end", "session": self.name})
 
+    def _run_wbs_tool(self, args: dict) -> dict[str, Any]:
+        """Execute the ``wbs`` virtual tool for this session.
+
+        Runs synchronously: the store is a local SQLite database and every
+        sub-command is a single short transaction, so there is nothing to await.
+        """
+        from src.trilobite.wbs_tools import ToolContext, dispatch_json
+
+        if self._wbs_service is None:
+            return {"result": "Error: wbs is only available in server sessions."}
+        kind = "wbs" if self._wbs_role else "main"
+        context = ToolContext(
+            store=self._wbs_service.store,
+            kind=kind,
+            author=self.name,
+            lane=self._wbs_lane,
+            role=self._wbs_role,
+            owner_wi=self._wbs_owner_wi,
+            current_wi=self._wbs_current_wi,
+            on_wi_closed=getattr(self._wbs_service, "on_wi_closed", None),
+        )
+        return dispatch_json(context, args)
+
     async def _run_subagents(self, args: dict) -> dict[str, Any]:
         """Spawn one or more subagents in parallel, gather their results."""
         # Strict schema validation (pydantic TaskSpec, see tool_call.py):
@@ -1942,8 +2031,21 @@ class Agent:
             )
 
         self._children = children
-        tasks = [asyncio.create_task(_run_and_announce(c)) for c in children]
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # Hand our own quota slot back while waiting for the children: they are
+        # auto sessions too, and a parent that kept its slot while waiting would
+        # deadlock once every slot belongs to a waiting parent.
+        yielded = False
+        if self._limiter is not None and self._auto_slot_held:
+            self._limiter.yield_slot()
+            self._auto_slot_held = False
+            yielded = True
+        try:
+            tasks = [asyncio.create_task(_run_and_announce(c)) for c in children]
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            if yielded and self._limiter is not None:
+                await self._limiter.acquire()
+                self._auto_slot_held = True
         self._children = []
 
         parts: list[str] = []
