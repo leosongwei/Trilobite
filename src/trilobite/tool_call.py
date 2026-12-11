@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 from src.trilobite.tools.read import ReadTool
 from src.trilobite.tools.edit import EditTool
 from src.trilobite.tools.write import WriteTool
-from src.trilobite.tools.bash import BashTool, sandbox_enabled
+from src.trilobite.sandbox import FileSandbox
+from src.trilobite.tools.bash import BashTool
 from src.trilobite.tools.glob import GlobTool
 from src.trilobite.tools.grep import GrepTool
 from src.trilobite.tools.todo import TodoListTool
@@ -24,6 +25,9 @@ ALL_TOOLS = [
 ]
 
 _TOOL_MAP: dict[str, Any] = {t.name: t for t in ALL_TOOLS}
+
+#: Tools whose disk access goes through the sandbox boundary.
+FILE_TOOLS = frozenset({"read", "write", "edit", "glob", "grep"})
 
 # Tools that never touch the workspace: the read-only ones plus TodoList (its
 # JSON lives in the session dir) and the virtual tools that only talk to other
@@ -203,6 +207,7 @@ def execute_tool(
     session_dir: Path,
     additional_dirs: list[Path] | None = None,
     config: dict | None = None,
+    use_bwrap: bool = True,
     on_proc: Callable[[Any], None] | None = None,
     on_output: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -215,24 +220,31 @@ def execute_tool(
     caller (Agent) can kill the process on interrupt; other tools ignore it.
     ``on_output`` is forwarded to bash so each stdout/stderr line can be
     streamed to the frontend in real time; other tools ignore it.
-    ``config`` is forwarded to bash so it can honor the ``bash_sandbox``
-    setting; other tools ignore it.
+    ``config`` is forwarded to read so it can honor ``low_quality_images``
+    when storing images it reads from disk; other tools ignore it.
+
+    ``use_bwrap`` is the session's sandbox switch: bash runs under bubblewrap
+    and the file tools do their disk access in a sandboxed worker process.
     """
     tool = _TOOL_MAP.get(tool_name)
     if tool is None:
         return {"result": f"Unknown tool: {tool_name}"}
     kwargs: dict[str, Any] = {}
     if tool_name == "bash":
-        kwargs["config"] = config
+        kwargs["use_bwrap"] = use_bwrap
     # read forwards config so it can honor ``low_quality_images`` when
     # storing images it reads from disk.
     if tool_name == "read":
         kwargs["config"] = config
-    # While the bash sandbox is active, its /tmp is the session's scratch
-    # directory; the file tools remap /tmp onto it so both see one namespace.
-    # Without the sandbox /tmp keeps its host meaning and no remapping is
-    # done -- /tmp stays implicitly allowed either way (see resolve_file_path).
-    kwargs["session_tmp"] = session_dir / "tmp" if sandbox_enabled(config) else None
+    # Both sandboxed tools bind the session scratch onto /tmp, so "/tmp/..."
+    # names the session's own area there and the host's /tmp without the
+    # sandbox; nothing rewrites the path on the way in.
+    if tool_name in FILE_TOOLS:
+        kwargs["file_sandbox"] = FileSandbox(
+            enabled=use_bwrap,
+            writable_dirs=[working_dir] + list(additional_dirs or []),
+            tmp_bind=session_dir / "tmp",
+        )
     result = tool.execute(
         working_dir=working_dir,
         session_dir=session_dir,

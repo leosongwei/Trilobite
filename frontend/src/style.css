@@ -462,6 +462,48 @@ body {
   color: var(--text-muted);
   flex-shrink: 0;
 }
+/* Session info panel collapse bar: a thin full-width strip under the panel
+   with a small triangle in the middle (▲ = collapse, ▼ = expand). */
+.session-info .info-collapse-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* Span the whole sidebar: the panel's 16px horizontal padding is cancelled
+     by the negative margin, so the width has to be stretched by the same
+     amount -- a button defaults to fit-content, which would left-align the
+     triangle. */
+  width: calc(100% + 32px);
+  height: 11px;
+  margin: 4px -16px -8px;
+  padding: 0;
+  border: none;
+  border-top: 1px solid var(--border-faint);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 8px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.session-info .info-collapse-bar:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* Sandbox switch: a checkbox row under the model selector. */
+.session-info .bwrap-row {
+  cursor: pointer;
+  user-select: none;
+}
+.session-info .bwrap-row input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.session-info .bwrap-label {
+  color: var(--text);
+  cursor: pointer;
+}
 .session-info .info-value {
   color: var(--text);
   overflow: hidden;

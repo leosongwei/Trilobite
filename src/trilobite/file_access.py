@@ -1,7 +1,4 @@
-from __future__ import annotations
-
 from pathlib import Path
-from typing import Literal
 
 _SENSITIVE_BASES = ("id_rsa", "id_ed25519", "id_ecdsa", "credentials")
 _SENSITIVE_SUFFIXES = (
@@ -11,48 +8,6 @@ _SENSITIVE_SUFFIXES = (
 _SENSITIVE_SEPARATORS = ("", "-", "_", ".")
 _EXEMPT_NAMES = {".env.example", ".env.sample", ".env.template"}
 _SENSITIVE_PATH_SUFFIXES = (".aws/credentials", ".gcp/credentials")
-
-#: Line-ending style of a text file, used when editing/saving content.
-LineEndingStyle = Literal["lf", "crlf", "mixed"]
-
-
-def detect_line_ending(text: str) -> LineEndingStyle:
-    """Classify line endings: pure CRLF, pure LF, or mixed (lone CR / both)."""
-    has_crlf = False
-    has_lf = False
-    has_lone_cr = False
-    i = 0
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if c == "\r":
-            if i + 1 < n and text[i + 1] == "\n":
-                has_crlf = True
-                i += 2
-                continue
-            has_lone_cr = True
-        elif c == "\n":
-            has_lf = True
-        i += 1
-    if has_lone_cr or (has_crlf and has_lf):
-        return "mixed"
-    if has_crlf:
-        return "crlf"
-    return "lf"
-
-
-def to_model_view(text: str, style: LineEndingStyle) -> str:
-    """Normalize a pure-CRLF text to LF for matching; leave others as-is."""
-    if style == "crlf":
-        return text.replace("\r\n", "\n")
-    return text
-
-
-def materialize(text: str, style: LineEndingStyle) -> str:
-    """Restore the original line-ending style after editing the LF view."""
-    if style == "crlf":
-        return text.replace("\r\n", "\n").replace("\n", "\r\n")
-    return text
 
 
 def is_sensitive_file(path: Path) -> bool:
@@ -109,10 +64,11 @@ def normalize_dirs(dirs: list[str], base: Path | None = None) -> list[Path]:
     return out
 
 
-#: The model's ``/tmp`` is the session's scratch directory (bound onto /tmp
-#: inside the bash sandbox), not the host's shared /tmp. File tools remap
-#: absolute paths under this host path into the session scratch so bash and
-#: the file tools share one namespace.
+#: Paths under the host's ``/tmp`` are implicitly allowed: no permission
+#: request, never persisted, never shown in the UI. Inside the sandbox ``/tmp``
+#: *is* the session scratch (bwrap binds it there), so the same string names
+#: the session's own area for bash and the file tools alike; nothing is
+#: rewritten on the way in.
 _HOST_TMP = Path("/tmp")
 
 
@@ -120,17 +76,8 @@ def resolve_file_path(
     filename: str,
     working_dir: Path,
     additional_dirs: list[Path] | None = None,
-    session_tmp: Path | None = None,
 ) -> tuple[Path | None, str | None, str | None]:
     """Resolve and validate a file path.
-
-    *session_tmp* is the session's scratch directory (``session_dir/tmp``).
-    When provided, absolute paths under the host's ``/tmp`` are remapped into
-    it -- the bash sandbox binds that directory onto ``/tmp``, so the file
-    tools see the same ``/tmp`` the sandboxed bash does. Without it (bash
-    unsandboxed, host /tmp) the paths keep their host meaning. Either way the
-    ``/tmp`` area is implicitly allowed: no permission request, never
-    persisted, never shown in the UI.
 
     Returns:
         (resolved_path, None, None) on success.
@@ -151,8 +98,6 @@ def resolve_file_path(
         return None, f"Error: Access to sensitive file denied: {filename}", None
 
     if filepath.is_relative_to(_HOST_TMP):
-        if session_tmp is not None:
-            filepath = session_tmp / filepath.relative_to(_HOST_TMP)
         return filepath, None, None
 
     all_dirs = [working_dir] + additional_dirs

@@ -72,7 +72,7 @@ allowed_dirs: []
 
 ### Session scratch（`/tmp`）
 
-每个 session 的 `tmp/` 目录（session 目录下）是该会话的 scratch 空间。bash 沙箱把它绑定为沙箱内的 `/tmp`（会话独立、跨 bash 调用持久）；文件工具（`read`/`write`/`edit`/`glob`/`grep`）与文件管理器在 bash 沙箱启用时（`bash_sandbox` 非 `off` 且 bubblewrap 可用）把绝对路径 `/tmp/...` 重定向到同一目录，因此 bash 与文件工具共享同一个 `/tmp` 命名空间：bash 里写入 `/tmp/foo` 的文件可以直接用 `read` 读回，反之亦然。沙箱未启用时（`bash_sandbox: off` 或 bwrap 不可用降级）不重定向，两边都直接访问宿主共享的 `/tmp`，命名空间仍然一致。
+每个 session 的 `tmp/` 目录（session 目录下）是该会话的 scratch 空间。沙箱开启时 bwrap 把它绑定为沙箱内的 `/tmp`（会话独立、跨调用持久），bash 与五个文件工具的沙箱进程用的是**同一份挂载布局**，路径原样传递、不做任何重写：bash 里写入的 `/tmp/foo` 与 `read`/`write`/`edit`/`glob`/`grep` 看到的 `/tmp/foo` 是同一个文件。沙箱关闭时（session 的 Use bwrap 未勾选，或 bwrap 不可用降级）没有这层绑定，`/tmp` 就是宿主共享的 `/tmp`，文件工具与 bash 同样一致。`/tmp` 下的路径在两种模式下都隐式允许（不触发权限审批）。
 
 该目录**隐式授权**：访问 `/tmp` 不走权限审批、不加入 `additional_dirs`、不持久化，也不出现在侧边栏 Allowed directories 中；敏感文件过滤仍然生效。
 
@@ -193,15 +193,15 @@ def is_within_directory(candidate: str, base: str) -> bool:
 
 ### glob 工具
 
-按文件名 glob 模式查找文件（如 `**/*.py`），返回匹配路径（相对工作目录），按修改时间倒序排列。路径检查与 read 一致：`path` 参数（搜索根目录）经 `resolve_file_path` 解析，工作目录外需授权。在 git 仓库中通过 `git ls-files` 尊重 `.gitignore`（见 `file_discovery.py`），非 git 目录则遍历并跳过常见噪音目录（`.git`、`node_modules`、`__pycache__` 等）。只读工具。
+按文件名 glob 模式查找文件（如 `**/*.py`），返回匹配路径（相对工作目录），按修改时间倒序排列。路径检查与 read 一致：`path` 参数（搜索根目录）经 `resolve_file_path` 解析，工作目录外需授权。在 git 仓库中通过 `git ls-files` 尊重 `.gitignore`（见 `file_ops.py`），非 git 目录则遍历并跳过常见噪音目录（`.git`、`node_modules`、`__pycache__` 等）。只读工具。
 
 ### grep 工具
 
-按正则搜索文件内容，返回 `path:line: content` 格式的匹配行。支持 `output_mode`（`content` / `files_with_matches` / `count`）、`glob` 文件名过滤、`context` 上下文行、`case_insensitive`、`max_results`。路径检查与 read 一致；文件发现与 glob 工具共用 `file_discovery.discover_files`，同样尊重 `.gitignore`。自动跳过二进制文件（含 NUL 字节）。只读工具。
+按正则搜索文件内容，返回 `path:line: content` 格式的匹配行。支持 `output_mode`（`content` / `files_with_matches` / `count`）、`glob` 文件名过滤、`context` 上下文行、`case_insensitive`、`max_results`。路径检查与 read 一致；文件发现与 glob 工具共用 `file_ops.discover_files`，同样尊重 `.gitignore`。自动跳过二进制文件（含 NUL 字节）。只读工具。
 
 ### bash 工具
 
-**沙箱隔离（Linux）。** bash 工具默认运行在 bubblewrap 沙箱中（config 的 `bash_sandbox` 键：`auto` 为默认，探测到 `bwrap` 可用就启用，否则裸跑并在结果中提示；`on` 强制启用，不可用则拒绝执行；`off` 关闭沙箱）。沙箱挂载布局：
+**沙箱隔离（Linux）。** 沙箱由 **session 级开关** `use_bwrap` 控制（侧边栏信息面板 model 行下的 `Use bwrap` 复选框，默认勾选，写入 `use_bwrap` 字段持久化；旧 session 无该字段视为开启；subagent 派生时继承父会话的值）。开启时 `bash` 与文件工具（`read`/`write`/`edit`/`glob`/`grep`）的磁盘访问都发生在 bubblewrap 沙箱内；关闭则全部直接访问宿主。探测到 `bwrap` 不可用时自动降级为裸跑，bash 结果带提示。旧配置文件里遗留的 `bash_sandbox` 键在加载时被丢弃（不报错、不再生效），沙箱只由 session 的 `use_bwrap` 决定。沙箱挂载布局：
 
 ```
 bwrap --ro-bind / / --dev /dev --proc /proc \
@@ -217,7 +217,13 @@ bwrap --ro-bind / / --dev /dev --proc /proc \
 
 **GPU 设备透传。** 沙箱内 `--dev /dev` 挂载的是全新 devtmpfs，不含宿主的 GPU 设备节点，CUDA/ROCm 程序会在沙箱里找不到 GPU。因此在 `--dev` 之后，工具代码先检查设备节点存在性，仅把实际存在的 NVIDIA（`/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`、`/dev/nvidia-uvm-tools`、`/dev/nvidia-modeset`）、AMD（`/dev/dri`、`/dev/kfd`）节点用 `--dev-bind-try` 透传进沙箱——无 GPU 机器的 bwrap 命令行上不出现设备 bind（`ps` 输出干净）；`--dev-bind-try` 同时兜底存在性检查失效的竞态。这些 bind 必须位于 `--dev` 之后，否则会被新挂载的 devtmpfs 遮蔽。设备节点是只读边界外的一个明确例外，仅透传不改变文件系统写入边界；GPU 计算所需的宿主驱动库（`libcuda.so` 等）通过整体的只读根挂载自然可见。
 
-可写目录中缺失的路径会被跳过（`--bind` 要求挂载目标存在）；GPU 设备节点的存在性同样由工具代码预检查（见上）。沙箱探测结果在进程内缓存。`bwrap` 不可用或非 Linux 平台时，bash 退化为普通执行（`auto` 模式带提示；`on` 模式直接拒绝），行为与未启用沙箱一致。
+**不能嵌套 namespace。** 沙箱内进程不带 `CAP_SYS_ADMIN`，也没有获得它的途径：内层 `bwrap`（`clone(CLONE_NEWNS|CLONE_NEWUSER)` 返回 EPERM）、`unshare -m`、`docker`/`podman` 都因创建 namespace 被拒而失败；Ubuntu 的 `bwrap-userns-restrict` AppArmor profile 还会拒绝沙箱内的所有 capability 检查，`--cap-add` 也补不回来。需要在 namespace 里运行的工作（构建镜像、跑容器、测试 bwrap 本身）关掉该会话的 `Use bwrap` 后在宿主执行。
+
+可写目录中缺失的路径会被跳过（`--bind` 要求挂载目标存在）；GPU 设备节点的存在性同样由工具代码预检查（见上）。沙箱探测结果在进程内缓存。`bwrap` 不可用或非 Linux 平台时退化为普通执行（bash 结果带提示），文件工具同样退回进程内执行。
+
+**文件工具的沙箱 worker。** `read`/`write`/`edit`/`glob`/`grep` 的实际磁盘操作由 `file_ops.py` 实现，同一个函数有两种执行位置：沙箱关闭时在服务进程内直接调用；沙箱开启时以 `python3 file_ops.py` 子进程在 bwrap 内执行（stdin 收一条 JSON 请求 `{"op", "args"}`，stdout 回一条 JSON 结果，路径由父进程用 `resolve_file_path` 解析并授权后传入）。worker 是**一次性进程**：每次工具调用才 `bwrap … python3 file_ops.py` 启动一次，返回结果后立即退出，没有常驻 worker、也不跨调用保留任何状态（每次调用都是一套全新的 namespace 与进程）。worker 只依赖标准库、且明确用**系统解释器**（`system_python()`，绝不回落到 trilobite 自己的 venv），因此子进程不需要 PYTHONPATH 也不需要 `site-packages`。挂载布局与 bash 完全相同（session `tmp/` 同样绑定到 `/tmp`），因此路径不需要任何改写。worker 超时 120s，崩溃/无 JSON 输出时返回工具错误。
+
+**环境净化。** 所有沙箱子进程（bash 与文件 worker）都以 `clean_env()` 启动：剔除 `VIRTUAL_ENV`、`CONDA_PREFIX`、`PYTHONHOME`/`PYTHONPATH`/`PYTHONSTARTUP`/`PYTHONUSERBASE`、`PIP_REQUIRE_VIRTUALENV`、`UV_PROJECT*` 等变量，并把 venv 的 `bin` 目录从 `PATH` 中滤掉（服务自身 `sys.prefix`/`sys.base_prefix`/`VIRTUAL_ENV` 的 bin 目录，以及任何 `.venv`/`venv`/`virtualenv` 路径段）；`PATH` 被滤空时回落到 `/usr/local/bin:/usr/bin:/bin`。效果是沙箱内的 `python`/`pip` 就是用户默认环境里的那个，而不是 trilobite 的 venv。
 
 **被拒反馈。** 沙箱拦截工作区外写入时内核返回只读文件系统错误，工具结果会附带 `[sandbox]` 提示，说明写入被沙箱阻止、并引导模型先用 `read` 工具读取目标文件以发起权限请求——用户批准后该目录加入 additional directories，bash 沙箱随即允许写入（复用现有审批流程，无新机制）。
 

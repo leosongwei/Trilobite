@@ -1,10 +1,11 @@
-import mimetypes
+import base64
 from pathlib import Path
 from typing import Any
 
 from src.trilobite.file_access import resolve_file_path
 from src.trilobite.image_storage import format_mtime, save_image
 from src.trilobite.messages import Image
+from src.trilobite.sandbox import FileSandbox
 from src.trilobite.tools.tool import Tool
 
 
@@ -73,7 +74,7 @@ class ReadTool(Tool):
         working_dir: Path,
         session_dir: Path,
         additional_dirs: list[Path] | None = None,
-        session_tmp: Path | None = None,
+        file_sandbox: FileSandbox | None = None,
         config: dict | None = None,
         filename: str = "",
         limit_lines: int = 50,
@@ -82,33 +83,27 @@ class ReadTool(Tool):
         **kwargs: Any,
     ) -> str | dict[str, Any]:
         filepath, error, perm_path = resolve_file_path(
-            filename, working_dir, additional_dirs, session_tmp
+            filename, working_dir, additional_dirs
         )
         if perm_path:
             return {"result": error, "permission": perm_path}
         if error:
             return error
-        if not filepath.exists():
-            return f"Error: File not found: {filename}"
-        if filepath.is_dir():
-            return f"Error: {filename} is a directory"
 
-        mime, _ = mimetypes.guess_type(str(filepath))
-        if mime and mime.startswith("image/"):
-            try:
-                data = filepath.read_bytes()
-            except Exception as e:
-                return f"Error reading image: {e}"
-            date = format_mtime(filepath.stat().st_mtime)
-            low_quality = bool((config or {}).get("low_quality_images", True))
-            image: Image | None = save_image(
-                session_dir,
-                data,
-                mime,
-                original_name=filepath.name,
-                date=date,
-                low_quality=low_quality,
-            )
+        sandbox = file_sandbox or FileSandbox(False)
+        args = {
+            "path": str(filepath),
+            "name": filename,
+            "start_line": start_line,
+            "limit_lines": limit_lines,
+            "limit_chars": limit_chars,
+        }
+        out = sandbox.run("read_file", args)
+        if not out["ok"]:
+            return out["error"]
+
+        if out.get("kind") == "image":
+            image = self._store_image(session_dir, out, config)
             if image is not None:
                 marker = (
                     f'<image filename="{image.filename}" '
@@ -119,25 +114,24 @@ class ReadTool(Tool):
                 return {"result": marker, "image": image}
             # Not convertible to an API-supported raster format: fall
             # through and read it as text instead.
+            out = sandbox.run("read_file", {**args, "text_only": True})
+            if not out["ok"]:
+                return out["error"]
 
+        return out["result"]
+
+    @staticmethod
+    def _store_image(session_dir: Path, out: dict, config: dict | None) -> Image | None:
+        """Persist the image bytes the worker returned into the session dir."""
         try:
-            content = filepath.read_text(encoding="utf-8", errors="replace")
-        except Exception as e:
-            return f"Error reading file: {e}"
-
-        lines = content.splitlines()
-        sliced = lines[start_line : start_line + limit_lines]
-        text = "\n".join(sliced)
-        if len(text) > limit_chars:
-            text = text[:limit_chars] + (
-                f"\n... [truncated at {limit_chars} characters; increase "
-                f"limit_chars to see more]"
-            )
-        end_line = start_line + len(sliced)
-        if end_line < len(lines):
-            text += (
-                f"\n... [showing lines {start_line}-{end_line - 1} of "
-                f"{len(lines)} (0-indexed); call read again with "
-                f"start_line={end_line} or a larger limit_lines to continue]"
-            )
-        return text
+            data = base64.b64decode(out["data"])
+        except Exception:
+            return None
+        return save_image(
+            session_dir,
+            data,
+            out["mime"],
+            original_name=out["original_name"],
+            date=format_mtime(out["mtime"]),
+            low_quality=bool((config or {}).get("low_quality_images", True)),
+        )

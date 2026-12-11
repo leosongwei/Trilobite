@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any
 
 from src.trilobite.file_access import resolve_file_path
-from src.trilobite.file_discovery import discover_files, relpath
+from src.trilobite.sandbox import FileSandbox
 from src.trilobite.tools.tool import Tool
 
 
@@ -45,46 +45,31 @@ class GlobTool(Tool):
         working_dir: Path,
         session_dir: Path,
         additional_dirs: list[Path] | None = None,
-        session_tmp: Path | None = None,
+        file_sandbox: FileSandbox | None = None,
         pattern: str = "",
         path: str = "",
         limit: int = 100,
         **kwargs: Any,
     ) -> str:
         root, error, perm_path = resolve_file_path(
-            path or ".", working_dir, additional_dirs, session_tmp
+            path or ".", working_dir, additional_dirs
         )
         if perm_path:
             return f"Error: {error}"
         if error:
             return error
-        if not root.exists():
-            return f"Error: Directory not found: {path}"
-        if not root.is_dir():
-            return f"Error: {path} is not a directory"
 
-        try:
-            candidates = sorted(
-                Path(root).glob(pattern),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-        except Exception as e:
-            return f"Error: Invalid pattern: {e}"
-
-        # ``Path.glob`` walks the whole tree, including gitignored files; keep
-        # only those ``discover_files`` (which honours .gitignore) also sees.
-        visible = {p.resolve() for p in discover_files(root)}
-        matches: list[str] = []
-        for candidate in candidates:
-            if not candidate.is_file():
-                continue
-            if candidate.resolve() not in visible:
-                continue
-            matches.append(relpath(candidate, working_dir))
-            if len(matches) >= limit:
-                break
-
-        if not matches:
-            return "No files found."
-        return "\n".join(matches)
+        sandbox = file_sandbox or FileSandbox(False)
+        out = sandbox.run(
+            "glob_files",
+            {
+                "path": str(root),
+                "name": path or ".",
+                "working_dir": str(working_dir),
+                "pattern": pattern,
+                "limit": limit,
+            },
+        )
+        if not out["ok"]:
+            return out["error"]
+        return out["result"]

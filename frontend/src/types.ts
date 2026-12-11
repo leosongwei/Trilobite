@@ -116,6 +116,8 @@ export interface Session {
   additional_dirs?: string[]
   /** The session's chosen model (display name from the config's models list). */
   model?: string
+  /** Whether the session's disk access runs under the bubblewrap sandbox. */
+  use_bwrap?: boolean
   /** Project (sidebar grouping) this main session belongs to. */
   project_id?: string
   created_at?: number

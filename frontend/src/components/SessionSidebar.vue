@@ -137,12 +137,21 @@
             <option v-for="p in state.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
           </select>
         </div>
-        <div v-if="modelSelectorVisible" class="info-row">
+        <div v-if="modelSelectorVisible" v-show="!infoCollapsed" class="info-row">
           <span class="info-label">model:</span>
           <span class="info-value" :title="currentModelDesc">{{ currentModelName }}</span>
           <button class="model-conf-btn" title="模型配置：切换主模型，下一次发送生效" @click="openModelModal">Model Conf</button>
         </div>
-        <details>
+        <label
+          v-if="modelSelectorVisible"
+          v-show="!infoCollapsed"
+          class="info-row bwrap-row"
+          title="沙箱开关：bash 与文件工具（read/write/edit/glob/grep）在 bubblewrap 沙箱内执行；关闭后直接访问宿主"
+        >
+          <input type="checkbox" :checked="useBwrapEnabled" @change="handleUseBwrap" />
+          <span class="info-label bwrap-label">Use bwrap</span>
+        </label>
+        <details v-show="!infoCollapsed">
           <summary>Allowed directories ({{ treeDirs.length }})</summary>
           <div v-if="treeDirs.length === 0" class="requests-empty">
             No allowed directories
@@ -159,7 +168,7 @@
             <button @click="handleAddDir">+</button>
           </div>
         </details>
-        <details ref="requestsDetails" class="requests-list">
+        <details v-show="!infoCollapsed" ref="requestsDetails" class="requests-list">
           <summary>Pending Requests ({{ state.pendingRequests.length }})</summary>
           <div v-if="state.pendingRequests.length === 0" class="requests-empty">
             No pending requests
@@ -176,6 +185,11 @@
             </div>
           </div>
         </details>
+        <button
+          class="info-collapse-bar"
+          :title="infoCollapsed ? '展开会话信息' : '折叠会话信息（只保留 session / cwd / project）'"
+          @click="toggleInfoCollapsed"
+        >{{ infoCollapsed ? '▼' : '▲' }}</button>
       </div>
       <div v-if="!state.isSubagent && state.currentSession" class="sidebar-tree">
         <div class="sidebar-tree-header">
@@ -247,7 +261,7 @@ const emit = defineEmits<{
 // highlighting always compares the working tree against it.
 const props = defineProps<{ base: string; requestsTick?: number; sidebarWidth: number }>()
 
-const { state, selectSession, createSession, deleteSession, addDir, renameSession, approveRequest, rejectRequest, createProject, deleteProject, renameProject, setSessionProject, selectModel } = useStore()
+const { state, selectSession, createSession, deleteSession, addDir, renameSession, approveRequest, rejectRequest, createProject, deleteProject, renameProject, setSessionProject, selectModel, setUseBwrap } = useStore()
 const { theme, toggleTheme } = useTheme()
 const workingDir = ref('')
 const newDir = ref('')
@@ -330,6 +344,30 @@ const currentModelDesc = computed(() => {
   const m = state.models.find((x) => x.name === currentModelName.value)
   return m ? `${m.model} · ${m.api_url}` : currentModelName.value
 })
+
+// Session info panel collapse: collapsed keeps only session / cwd / project.
+// Remembered across reloads in localStorage, like the sidebar width.
+const INFO_COLLAPSED_KEY = 'trilobite.sessionInfoCollapsed'
+const infoCollapsed = ref(localStorage.getItem(INFO_COLLAPSED_KEY) === '1')
+
+function toggleInfoCollapsed() {
+  infoCollapsed.value = !infoCollapsed.value
+  localStorage.setItem(INFO_COLLAPSED_KEY, infoCollapsed.value ? '1' : '0')
+}
+
+// Session sandbox switch (persisted per session; sessions without the field
+// predate it and default to on).
+const useBwrapEnabled = computed(() => currentSessionObj.value?.use_bwrap !== false)
+
+async function handleUseBwrap(e: Event) {
+  const target = e.target as HTMLInputElement
+  try {
+    await setUseBwrap(target.checked)
+  } catch (err) {
+    target.checked = !target.checked
+    alert(err instanceof Error ? err.message : String(err))
+  }
+}
 
 function openModelModal() {
   pendingModel.value = currentModelName.value
