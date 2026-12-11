@@ -462,6 +462,15 @@ body {
   color: var(--text-muted);
   flex-shrink: 0;
 }
+/* Session info panel collapse toggle (expanded ▼ / collapsed ▶). */
+.session-info .info-toggle {
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 2px;
+  color: var(--text-muted);
+}
+.session-info .info-toggle:hover { color: var(--text); }
+
 /* Sandbox switch: a checkbox row under the model selector. */
 .session-info .bwrap-row {
   cursor: pointer;

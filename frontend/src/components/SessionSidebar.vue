@@ -120,6 +120,11 @@
               @click="startEditName"
             ><span class="ms ms-edit-square"></span></button>
           </template>
+          <button
+            class="icon-btn info-toggle"
+            :title="infoCollapsed ? '展开会话信息' : '折叠会话信息（只保留 session / cwd / project）'"
+            @click="toggleInfoCollapsed"
+          >{{ infoCollapsed ? '▸' : '▾' }}</button>
         </div>
         <div class="info-row">
           <span class="info-label">cwd:</span>
@@ -137,20 +142,21 @@
             <option v-for="p in state.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
           </select>
         </div>
-        <div v-if="modelSelectorVisible" class="info-row">
+        <div v-if="modelSelectorVisible" v-show="!infoCollapsed" class="info-row">
           <span class="info-label">model:</span>
           <span class="info-value" :title="currentModelDesc">{{ currentModelName }}</span>
           <button class="model-conf-btn" title="模型配置：切换主模型，下一次发送生效" @click="openModelModal">Model Conf</button>
         </div>
         <label
           v-if="modelSelectorVisible"
+          v-show="!infoCollapsed"
           class="info-row bwrap-row"
           title="沙箱开关：bash 与文件工具（read/write/edit/glob/grep）在 bubblewrap 沙箱内执行；关闭后直接访问宿主"
         >
           <input type="checkbox" :checked="useBwrapEnabled" @change="handleUseBwrap" />
           <span class="info-label bwrap-label">Use bwrap</span>
         </label>
-        <details>
+        <details v-show="!infoCollapsed">
           <summary>Allowed directories ({{ treeDirs.length }})</summary>
           <div v-if="treeDirs.length === 0" class="requests-empty">
             No allowed directories
@@ -167,7 +173,7 @@
             <button @click="handleAddDir">+</button>
           </div>
         </details>
-        <details ref="requestsDetails" class="requests-list">
+        <details v-show="!infoCollapsed" ref="requestsDetails" class="requests-list">
           <summary>Pending Requests ({{ state.pendingRequests.length }})</summary>
           <div v-if="state.pendingRequests.length === 0" class="requests-empty">
             No pending requests
@@ -338,6 +344,16 @@ const currentModelDesc = computed(() => {
   const m = state.models.find((x) => x.name === currentModelName.value)
   return m ? `${m.model} · ${m.api_url}` : currentModelName.value
 })
+
+// Session info panel collapse: collapsed keeps only session / cwd / project.
+// Remembered across reloads in localStorage, like the sidebar width.
+const INFO_COLLAPSED_KEY = 'trilobite.sessionInfoCollapsed'
+const infoCollapsed = ref(localStorage.getItem(INFO_COLLAPSED_KEY) === '1')
+
+function toggleInfoCollapsed() {
+  infoCollapsed.value = !infoCollapsed.value
+  localStorage.setItem(INFO_COLLAPSED_KEY, infoCollapsed.value ? '1' : '0')
+}
 
 // Session sandbox switch (persisted per session; sessions without the field
 // predate it and default to on).

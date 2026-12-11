@@ -46,7 +46,7 @@ Vue 3 + TypeScript，构建后输出到 `src/trilobite/static/`，由 FastAPI �
 * `store.ts` - 全局状态：sessions、chat items、SSE 订阅流处理（`init` 重建对话、事件驱动 isStreaming、断线自动重连）、subagent 状态、VLM 开关、`fs_changed` 触发的文件刷新 tick；session 列表 3s 轮询
 * `api.ts` -- HTTP API 封装（会话 CRUD、消息/图片、mode、permission、revert、interrupt、stream 订阅等）
 * `types.ts` -- TypeScript 类型定义（SSEEvent 联合、HistoryMessage、SubagentChild、DiffRow 等）
-* `components/` -- ChatView（窗口化渲染长历史）、ChatInput（自适应 textarea、`/compact` 补全、图片粘贴上传）、SessionSidebar（会话列表 + 项目分组 + subagent 子树 + 信息面板（model 行、`Use bwrap` 沙箱开关、授权目录、待审批请求）+ 文件管理器入口）、TokenBar、TurnBlock、ThinkingBlock（可折叠、活气泡 tail-f 跟随）、ToolEntry（task 工具显示 subagent 树、read 可折叠、diff 展示）、DiffView（分屏/统一双视图响应式切换）、UserMessage（编辑重发 revert、图片缩略图 + lightbox）、FileManager（文件管理器面板：查看/diff/编辑三视图，highlight.js 只读高亮，跟随 `fs_changed` 自动重载打开的文件）、FileTree（懒加载目录树，展开时按目录请求、git 状态徽章）
+* `components/` -- ChatView（窗口化渲染长历史）、ChatInput（自适应 textarea、`/compact` 补全、图片粘贴上传）、SessionSidebar（会话列表 + 项目分组 + subagent 子树 + 可折叠信息面板（展开时含 model 行、`Use bwrap` 沙箱开关、授权目录、待审批请求；折叠后只剩 session / cwd / project，状态记在 localStorage）+ 文件管理器入口）、TokenBar、TurnBlock、ThinkingBlock（可折叠、活气泡 tail-f 跟随）、ToolEntry（task 工具显示 subagent 树、read 可折叠、diff 展示）、DiffView（分屏/统一双视图响应式切换）、UserMessage（编辑重发 revert、图片缩略图 + lightbox）、FileManager（文件管理器面板：查看/diff/编辑三视图，highlight.js 只读高亮，跟随 `fs_changed` 自动重载打开的文件）、FileTree（懒加载目录树，展开时按目录请求、git 状态徽章）
 * `utils/markdown.ts` -- Markdown 渲染（marked + GFM，LaTeX 占位符保护）
 * `utils/mathjax.ts` -- 数学公式渲染（懒加载 vendored MathJax）
 
