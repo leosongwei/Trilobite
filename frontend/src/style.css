@@ -468,7 +468,11 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: auto;
+  /* Span the whole sidebar: the panel's 16px horizontal padding is cancelled
+     by the negative margin, so the width has to be stretched by the same
+     amount -- a button defaults to fit-content, which would left-align the
+     triangle. */
+  width: calc(100% + 32px);
   height: 11px;
   margin: 4px -16px -8px;
   padding: 0;
