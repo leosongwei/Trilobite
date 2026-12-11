@@ -5,7 +5,7 @@
 Trilobite 是一个 coding agent，通过 OpenAI 兼容 API 调用 LLM（默认 DeepSeek），分为 **后端 (Python/FastAPI)** 和 **前端 (Vue 3/TypeScript)** 两部分。
 ## 后端 (`src/trilobite/`)
 
-* `server.py` - FastAPI 应用入口。会话级 REST API：`POST /api/sessions/{name}/message` 启动/转向 agent（返回 JSON，agent 作为独立 asyncio task 运行，关闭浏览器不取消）、`GET /api/sessions/{name}/stream` SSE 订阅实时输出；另有会话 CRUD、permission 审批、`/revert`、`/compact`、`/interrupt`、`/wake`（唤醒 sleep_until 挂起的会话）、additional_dirs 增删、`/history`、`/info`、图片 serve、文件管理器 `fs/list`/`fs/file`/`fs/diff`/`fs/file`(PUT)、项目 `projects` CRUD 与 session 归属等端点；startup 装配 `TimerService`（加载 `session.json` 的 `sleep_until` 挂起字段、每秒 tick 到点唤醒）；挂载静态前端文件。token 访问控制：启动时生成随机 key（写入配置目录 `token` 文件并打印带 `?token=` 的链接），`/api/auth/status`、`/api/auth/login` 换取 HttpOnly cookie，其余 `/api/*` 由中间件校验。`main()` 只负责启动服务器：同时监听 TCP（浏览器，地址/端口由配置 `host`/`port` 决定，默认 127.0.0.1:2345）与配置目录下的 **unix socket** `trilobite.sock`（CLI 用，权限 0600，归属记录在 `trilobite.pid`，退出时删除）；关闭 access log；参数解析与模式分发在 `main.py`。启动时按 `_claim_socket` 处理残留：**socket 能否连接是唯一事实来源**（关机 / 崩溃 / `kill -9` 留下的 `trilobite.sock` + `trilobite.pid` 直接清掉重绑；重启后 pid 被复用也不影响），只有真的有监听时才拒绝第二个实例。详见 `doc/product/security.md`、`doc/product/file_manager.md`、`doc/product/projects.md`。
+* `server.py` - FastAPI 应用入口。会话级 REST API：`POST /api/sessions/{name}/message` 启动/转向 agent（返回 JSON，agent 作为独立 asyncio task 运行，关闭浏览器不取消）、`GET /api/sessions/{name}/stream` SSE 订阅实时输出；另有会话 CRUD、permission 审批、`/revert`、`/compact`、`/interrupt`、`/bwrap`（切换会话沙箱开关）、`/wake`（唤醒 sleep_until 挂起的会话）、additional_dirs 增删、`/history`、`/info`、图片 serve、文件管理器 `fs/list`/`fs/file`/`fs/diff`/`fs/file`(PUT)、项目 `projects` CRUD 与 session 归属等端点；startup 装配 `TimerService`（加载 `session.json` 的 `sleep_until` 挂起字段、每秒 tick 到点唤醒）；挂载静态前端文件。token 访问控制：启动时生成随机 key（写入配置目录 `token` 文件并打印带 `?token=` 的链接），`/api/auth/status`、`/api/auth/login` 换取 HttpOnly cookie，其余 `/api/*` 由中间件校验。`main()` 只负责启动服务器：同时监听 TCP（浏览器，地址/端口由配置 `host`/`port` 决定，默认 127.0.0.1:2345）与配置目录下的 **unix socket** `trilobite.sock`（CLI 用，权限 0600，归属记录在 `trilobite.pid`，退出时删除）；关闭 access log；参数解析与模式分发在 `main.py`。启动时按 `_claim_socket` 处理残留：**socket 能否连接是唯一事实来源**（关机 / 崩溃 / `kill -9` 留下的 `trilobite.sock` + `trilobite.pid` 直接清掉重绑；重启后 pid 被复用也不影响），只有真的有监听时才拒绝第二个实例。详见 `doc/product/security.md`、`doc/product/file_manager.md`、`doc/product/projects.md`。
 * `main.py` -- `trilobite` 入口：`argparse` + 模式分发（`-t`/`-c` -> `cli.run_cli`，默认 `-s` -> `server.main`）。独立成模块并按需 lazy import，让 CLI 模式不付 FastAPI/uvicorn/agent 的导入时间（约 1.2s）。
 * `cli.py` -- 命令行交互模式（`trilobite -t [dir]` 新建 / `-c` 续接当前目录最新主 session）。**本地服务器客户端**：agent 只在服务端跑，终端经配置目录的 unix socket 连接。启动时探测 `GET /api/version`（unix socket 优先，TCP 回退；单次 timeout 0.6s），本机无服务器则 fork 一个分离的后台服务器进程（`start_new_session`，CLI 退出后继续跑）并每 50ms 轮询到就绪；`-t` 走 `POST /api/sessions`，`-c` 走 `GET /api/sessions` 取当前目录最新 session（无则新建）。类 bash 行式 REPL：IDLE 用 `input()` 读输入、RUNNING 消费事件到结束（Ctrl+C 发 `POST /cancel`），运行中不做 steering；每轮 run 一条 `GET /stream` SSE 订阅 + `POST /message`，权限走 `POST /permission`。会话因此与 web 端共享同一份运行状态（浏览器能看到终端的 run，反之亦然）。详见 `doc/product/cli.md`。
 * `agent.py` -- 核心 Agent 类。管理会话生命周期：构建 system 消息（env 块 + `SYSTEM_PROMPT` + 工作目录 `AGENTS.md` + skills 清单），与 LLM 流式对话，循环执行 tool calls，支持用户 steering、上下文压缩、subagent 派生（`task` 工具）和 VLM 图片输入。详见 `doc/product/context_building.md`、`doc/product/streaming.md`、`doc/product/subagent.md`、`doc/product/skills.md`。
@@ -23,16 +23,17 @@ Trilobite 是一个 coding agent，通过 OpenAI 兼容 API 调用 LLM（默认 
 * `builtin_skills/` -- 内置 skill 的源码目录（标准 `<name>/SKILL.md`，随包分发，经 `skills.py` 的 `_load_builtin_skills` 加载，与磁盘 skill 同解析路径）。
 * `prompts.py` -- 所有提示词的代码常量，硬编码不可配置：`SYSTEM_PROMPT`、`COMPACTION_PROMPT`（压缩摘要）、`SUBAGENT_ROLE_PREFIX` + `SUBAGENT_ROLE_PROMPTS`（explore/general 角色）、`IMAGE_READ_PROMPT`（VLM）。
 * `file_access.py` -- 文件路径解析和安全检查（敏感文件过滤）。详见 `doc/product/file_access.md`。
-* `file_discovery.py` - 文件发现（glob/grep 共用）：git 仓库用 `git ls-files` 尊重 .gitignore，否则 `os.walk` 跳过噪音目录；不依赖 ripgrep。
+* `file_ops.py` - 文件工具的实际磁盘操作层（read/write/edit/glob/grep 的实现，含行尾处理、diff、文件发现）：纯标准库、不依赖包内其它模块，既能被工具类在当前进程直接调用（沙箱关闭），也能作为脚本在 bwrap 内的系统解释器中运行（沙箱开启，见 `sandbox.py`）。文件发现：git 仓库用 `git ls-files` 尊重 .gitignore，否则 `os.walk` 跳过噪音目录；不依赖 ripgrep。
+* `sandbox.py` - bubblewrap 沙箱：共享的 bwrap 参数构造（全盘只读 + 工作区/授权目录/session `/tmp` 可写 + GPU 设备透传）、可用性探测、`clean_env()`（剔除 venv/conda/PYTHON* 变量并滤掉 PATH 里的 venv 目录）、`system_python()`（沙箱 worker 用系统解释器），以及 `FileSandbox`（文件操作在进程内执行还是在沙箱 worker 中执行）。
 * `projects.py` - 项目（session 分组）持久化：`projects.json`（与 session 目录同级）存储项目列表（id/name/working_dir/created_at），提供增删查；session 归属通过 `session.json` 的 `project_id` 字段记录，删除项目只解除归属不删 session。详见 `doc/product/projects.md`。
 * `git_ops.py` - 文件管理器的 git 封装：`list_dir`（单目录条目 + porcelain 变更状态，被 ignore 目录不出现）、`list_branches`/`current_branch`、`show_base_content`（`git show <base>:<path>`，文件不在基线返回空）、`build_diff_rows`（difflib 全文件对比生成 DiffRow）。
 * `tools/` -- 八个具体工具（均继承 `tools/tool.py`）：
-  * `read.py` -- 读取文件（支持 start_line/limit_lines/limit_chars 分页）；`enable_vl` 时读图片存入 session images 目录并返回 `<image/>` marker
+  * `read.py` -- 读取文件（支持 start_line/limit_lines/limit_chars 分页）；`enable_vl` 时读图片存入 session images 目录并返回 `<image/>` marker。实际磁盘操作在 `file_ops.read_file`（沙箱开启时跑在沙箱 worker 里），write/edit/glob/grep 同理
   * `glob.py` -- 按文件名模式查找（尊重 .gitignore，按 mtime 倒序）
   * `grep.py` -- 正则搜索文件内容（content/files_with_matches/count 模式、上下文行、glob/路径过滤）
   * `edit.py` -- 精确字符串替换（行尾归一化检测、replace_all、上下文 diff）
   * `write.py` -- 整文件创建/覆盖/追加（overwrite/append，自动建父目录）
-  * `bash.py` -- 执行 shell 命令（进程组 + reader 线程逐行流式输出，输出默认截断尾部 100 行/10k 字符；Linux 上默认套 bubblewrap 沙箱，工作区 + 授权目录外只读，被拒时附 `[sandbox]` 提示引导走 read 审批）
+  * `bash.py` -- 执行 shell 命令（进程组 + reader 线程逐行流式输出，输出默认截断尾部 100 行/10k 字符；session 开启 `use_bwrap` 时套 bubblewrap 沙箱，工作区 + 授权目录外只读，被拒时附 `[sandbox]` 提示引导走 read 审批）
   * `todo.py` -- 任务列表管理（JSON 持久化在 session 目录 `todos.json`）
   * `skill.py` -- 按名加载 skill 的 SKILL.md 全文（`<skill_content>` 输出，含 base 目录说明）；调用时重新发现，会话中途新增的 skill 也可加载
 
@@ -45,7 +46,7 @@ Vue 3 + TypeScript，构建后输出到 `src/trilobite/static/`，由 FastAPI �
 * `store.ts` - 全局状态：sessions、chat items、SSE 订阅流处理（`init` 重建对话、事件驱动 isStreaming、断线自动重连）、subagent 状态、VLM 开关、`fs_changed` 触发的文件刷新 tick；session 列表 3s 轮询
 * `api.ts` -- HTTP API 封装（会话 CRUD、消息/图片、mode、permission、revert、interrupt、stream 订阅等）
 * `types.ts` -- TypeScript 类型定义（SSEEvent 联合、HistoryMessage、SubagentChild、DiffRow 等）
-* `components/` -- ChatView（窗口化渲染长历史）、ChatInput（自适应 textarea、`/compact` 补全、图片粘贴上传）、SessionSidebar（会话列表 + 项目分组 + subagent 子树 + 信息面板 + 文件管理器入口）、TokenBar、TurnBlock、ThinkingBlock（可折叠、活气泡 tail-f 跟随）、ToolEntry（task 工具显示 subagent 树、read 可折叠、diff 展示）、DiffView（分屏/统一双视图响应式切换）、UserMessage（编辑重发 revert、图片缩略图 + lightbox）、FileManager（文件管理器面板：查看/diff/编辑三视图，highlight.js 只读高亮，跟随 `fs_changed` 自动重载打开的文件）、FileTree（懒加载目录树，展开时按目录请求、git 状态徽章）
+* `components/` -- ChatView（窗口化渲染长历史）、ChatInput（自适应 textarea、`/compact` 补全、图片粘贴上传）、SessionSidebar（会话列表 + 项目分组 + subagent 子树 + 信息面板（model 行、`Use bwrap` 沙箱开关、授权目录、待审批请求）+ 文件管理器入口）、TokenBar、TurnBlock、ThinkingBlock（可折叠、活气泡 tail-f 跟随）、ToolEntry（task 工具显示 subagent 树、read 可折叠、diff 展示）、DiffView（分屏/统一双视图响应式切换）、UserMessage（编辑重发 revert、图片缩略图 + lightbox）、FileManager（文件管理器面板：查看/diff/编辑三视图，highlight.js 只读高亮，跟随 `fs_changed` 自动重载打开的文件）、FileTree（懒加载目录树，展开时按目录请求、git 状态徽章）
 * `utils/markdown.ts` -- Markdown 渲染（marked + GFM，LaTeX 占位符保护）
 * `utils/mathjax.ts` -- 数学公式渲染（懒加载 vendored MathJax）
 
@@ -63,7 +64,7 @@ Vue 3 + TypeScript，构建后输出到 `src/trilobite/static/`，由 FastAPI �
 
 ## 文件访问权限
 
-`read`/`edit`/`write`/`glob`/`grep` 工具在 working_dir（存于 `session.json`）范围内操作；访问工作区以外路径时前端弹出权限请求横幅（Grant/Deny）。批准后目录加入 `additional_dirs` 并持久化到 `session.json`，重启保留。config 的 `allowed_dirs` 配置全局固定授权目录（所有会话生效、UI 不可移除，侧边栏灰色展示）。`bash` 在 Linux 上默认套 bubblewrap 沙箱（config `bash_sandbox`：auto/on/off），沙箱内仅工作区 + 授权目录（全局 + 按会话）可写。敏感文件直接拒绝。详见 `doc/product/file_access.md`。
+`read`/`edit`/`write`/`glob`/`grep` 工具在 working_dir（存于 `session.json`）范围内操作；访问工作区以外路径时前端弹出权限请求横幅（Grant/Deny）。批准后目录加入 `additional_dirs` 并持久化到 `session.json`，重启保留。config 的 `allowed_dirs` 配置全局固定授权目录（所有会话生效、UI 不可移除，侧边栏灰色展示）。沙箱由 **session 级开关** `use_bwrap` 控制（侧边栏 `Use bwrap` 复选框，默认开启，存 `session.json`，旧 session 视为开启，subagent 继承父会话）：开启时 `bash` 与五个文件工具的磁盘访问都在 bubblewrap 内执行（文件工具经 `file_ops.py` 的系统解释器子进程），沙箱内仅工作区 + 授权目录（全局 + 按会话）可写；关闭后全部直接访问宿主。沙箱子进程一律用净化后的环境（不继承 trilobite 的 venv）。敏感文件直接拒绝。详见 `doc/product/file_access.md`。
 
 ## 文件管理器
 

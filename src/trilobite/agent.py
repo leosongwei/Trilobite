@@ -330,6 +330,7 @@ class Agent:
         sealed: bool = False,
         timer_service: Any = None,
         model_name: str | None = None,
+        use_bwrap: bool = True,
     ):
         self.name = name
         self.working_dir = Path(working_dir).resolve()
@@ -426,6 +427,10 @@ class Agent:
         else:
             self._permission: AgentPermission = PrimaryPermission()
         self._additional_dirs: list[Path] = []
+        # Session sandbox switch (persisted in session.json): bash runs under
+        # bubblewrap and the file tools do their disk access in a sandboxed
+        # worker. Sessions written before the switch existed default to on.
+        self._use_bwrap: bool = bool(use_bwrap)
         # Global fixed allowed dirs from the config (``allowed_dirs``): granted
         # to every session, never persisted per session, never revocable from
         # the UI. Relative entries resolve against this session's working dir.
@@ -989,6 +994,23 @@ class Agent:
         """
         self._token_count = int(info.get("token_count") or 0)
 
+    @property
+    def use_bwrap(self) -> bool:
+        """Whether this session's disk access runs under the sandbox."""
+        return self._use_bwrap
+
+    def set_use_bwrap(self, enabled: bool) -> None:
+        """Turn the session sandbox on or off and persist the choice.
+
+        Applies to the bash tool and the file tools from the next tool call;
+        running subagents are kept in sync so children never access disk
+        outside the boundary their parent runs under.
+        """
+        self._use_bwrap = bool(enabled)
+        self._update_session_json({"use_bwrap": self._use_bwrap})
+        for child in self._children:
+            child.set_use_bwrap(self._use_bwrap)
+
     def _persist_additional_dirs(self):
         """Write additional_dirs back to session.json."""
         self._update_session_json({"additional_dirs": [str(d) for d in self._additional_dirs]})
@@ -1364,7 +1386,8 @@ class Agent:
                             tool_result = await asyncio.to_thread(
                                 execute_tool, tool_name, args, self.working_dir,
                                 self.session_dir, self.all_additional_dirs,
-                                self.config, self._register_proc, on_output)
+                                config=self.config, use_bwrap=self._use_bwrap,
+                                on_proc=self._register_proc, on_output=on_output)
                             if "image" in tool_result and self.enable_vl:
                                 await self._append_image_user_message(tool_result["image"])
 
@@ -1399,7 +1422,8 @@ class Agent:
                                 tool_result = await asyncio.to_thread(
                                     execute_tool, tool_name, args, self.working_dir,
                                     self.session_dir, self.all_additional_dirs,
-                                    self.config, self._register_proc, on_output)
+                                    config=self.config, use_bwrap=self._use_bwrap,
+                                    on_proc=self._register_proc, on_output=on_output)
                                 if "image" in tool_result and self.enable_vl:
                                     await self._append_image_user_message(tool_result["image"])
                             # else: keep original error result
@@ -1723,6 +1747,7 @@ class Agent:
             "depth": self._depth + 1,
             "additional_dirs": [str(d) for d in self._additional_dirs],
             "model": self._model_name,
+            "use_bwrap": self._use_bwrap,
             "created_at": time.time(),
         }
         (child_dir / "session.json").write_text(json.dumps(info, indent=2))
@@ -1737,6 +1762,7 @@ class Agent:
             parent=self,
             depth=self._depth + 1,
             model_name=self._model_name,
+            use_bwrap=self._use_bwrap,
         )
         child.set_additional_dirs([str(d) for d in self._additional_dirs])
         child.add_user_message(prompt)

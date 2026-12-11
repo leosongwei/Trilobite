@@ -3,7 +3,7 @@
 Lightweight subprocess wrappers around the git CLI: per-directory file
 listings with change status, branch lists and base-branch file contents.
 Kept intentionally small and dependency-free (same style as
-``file_discovery.py``); the heavy lifting (ignore rules, status) is delegated
+``file_ops.py``); the heavy lifting (ignore rules, status) is delegated
 to git itself so behaviour always matches the command line.
 """
 
@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from src.trilobite.file_discovery import _NOISE_DIRS
+from src.trilobite.file_ops import NOISE_DIRS
 
 #: Max entries returned per directory listing; beyond this the listing is
 #: truncated (guard against pathological directories such as an unignored
@@ -254,7 +254,7 @@ def _list_dir_plain(root: Path, relpath: str) -> dict[str, Any]:
     for name in names:
         p = root / relpath / name
         if p.is_dir():
-            if name in _NOISE_DIRS:
+            if name in NOISE_DIRS:
                 continue
             entries[name] = {"name": name, "is_dir": True}
         elif p.is_file():

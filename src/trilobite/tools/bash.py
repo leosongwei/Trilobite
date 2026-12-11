@@ -2,43 +2,11 @@ import os
 import signal
 import subprocess
 import threading
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
-from src.trilobite.config import normalize_sandbox_mode
+from src.trilobite.sandbox import bwrap_available, build_bwrap_argv, clean_env
 from src.trilobite.tools.tool import Tool
-
-#: Bubblewrap sandbox for bash: the whole tree is mounted read-only, then the
-#: working directory, granted additional directories and the session's tmp
-#: directory (bound onto /tmp) are rebound writable. /dev/shm is bound and
-#: /dev and /proc must be mounted explicitly inside the sandbox.
-#: See doc/product/file_access.md for the full design.
-_BWRAP_BASE_ARGS = (
-    "--ro-bind", "/", "/",
-    "--dev", "/dev",
-    "--proc", "/proc",
-    "--bind", "/dev/shm", "/dev/shm",
-)
-
-#: GPU device pass-through: compute stacks (CUDA/NVIDIA, ROCm/AMD) talk to the
-#: hardware through device nodes that the fresh devtmpfs from ``--dev /dev``
-#: does not contain. Existing entries are bound with ``--dev-bind-try`` --
-#: missing ones are filtered out by us first so the bwrap command line (as
-#: seen in ``ps``) only carries devices the machine actually has;
-#: ``--dev-bind-try`` remains as a safety net against the check going stale.
-#: The binds must come AFTER ``--dev`` -- a fresh devtmpfs is mounted there
-#: and would shadow earlier device binds.
-#: See https://github.com/anthropics/claude-code/issues/13108.
-_GPU_DEVICE_PATHS = (
-    "/dev/dri",
-    "/dev/kfd",
-    "/dev/nvidia0",
-    "/dev/nvidiactl",
-    "/dev/nvidia-uvm",
-    "/dev/nvidia-uvm-tools",
-    "/dev/nvidia-modeset",
-)
 
 #: Denial dialect bubblewrap's kernel speaks when the sandbox blocks a write
 #: (EROFS). We append a hint so the model knows the refusal is the sandbox's,
@@ -57,69 +25,6 @@ _SANDBOX_DENIAL_HINT = (
     "target file with the read tool -- that requests user approval, and once "
     "the directory is granted it becomes writable for bash too."
 )
-
-
-@lru_cache(maxsize=1)
-def _bwrap_available() -> bool:
-    """Probe whether a working bubblewrap sandbox is available (cached).
-
-    The probe mirrors the real invocation minus the writable bind mounts, so a
-    sandbox that passes here is expected to work for actual commands.
-    """
-    try:
-        result = subprocess.run(
-            ["bwrap", *_BWRAP_BASE_ARGS, "--die-with-parent", "--", "true"],
-            capture_output=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return False
-
-
-def sandbox_enabled(config: dict | None) -> bool:
-    """Whether bash runs sandboxed under *config*: mode not ``off`` and a
-    working bubblewrap probe (cached). The file tools share this decision so
-    their ``/tmp`` matches the namespace bash actually sees: sandboxed bash
-    has the session scratch bound onto ``/tmp``, unsandboxed bash the host's.
-    """
-    return normalize_sandbox_mode((config or {}).get("bash_sandbox")) != "off" and _bwrap_available()
-
-
-def _build_bwrap_argv(
-    command: str, writable_dirs: list[Path], session_tmp: Path
-) -> list[str]:
-    """Build the bwrap argv that runs ``command`` under the bash sandbox.
-
-    Mount order matters: the read-only root bind comes first, then each
-    writable directory is rebound (later binds override earlier ones). Missing
-    or duplicate directories are skipped -- bubblewrap requires bind targets
-    to exist. The session's ``tmp/`` directory (``session_tmp``, verified to
-    exist by the caller) is bound onto ``/tmp`` so commands get a
-    session-scoped scratch area that persists across invocations.
-    ``--die-with-parent`` guarantees the sandboxed process tree is torn down
-    when the bwrap process itself dies (e.g. our SIGKILL on interrupt/timeout).
-    GPU device nodes are pass-throughed right after ``--dev`` so they land on
-    top of the fresh devtmpfs (see ``_GPU_DEVICE_PATHS``).
-    """
-    argv = ["bwrap", *_BWRAP_BASE_ARGS]
-    for dev in _GPU_DEVICE_PATHS:
-        if os.path.exists(dev):
-            argv += ["--dev-bind-try", dev, dev]
-    argv += ["--bind", str(session_tmp), "/tmp"]
-    seen: set[str] = set()
-    for directory in writable_dirs:
-        try:
-            resolved = directory.resolve()
-        except OSError:
-            continue
-        key = str(resolved)
-        if key in seen or not resolved.is_dir():
-            continue
-        seen.add(key)
-        argv += ["--bind", key, key]
-    argv += ["--die-with-parent", "--", "bash", "-c", command]
-    return argv
 
 
 def kill_process_group(proc: subprocess.Popen) -> None:
@@ -234,7 +139,7 @@ class BashTool(Tool):
         timeout: int = 10,
         max_output_lines: int = 100,
         max_output_chars: int = 10000,
-        config: dict | None = None,
+        use_bwrap: bool = True,
         on_proc: Callable[[subprocess.Popen | None], None] | None = None,
         on_output: Callable[[str, str], None] | None = None,
         **kwargs: Any,
@@ -251,23 +156,13 @@ class BashTool(Tool):
         # so the final returned string still carries the [stderr]/[exit code]
         # markers the model expects.
 
-        # Bash sandboxing (config key ``bash_sandbox``):
-        #   auto (default) - use bubblewrap when it probes OK, otherwise run
-        #                    unsandboxed with a warning in the result;
-        #   on             - require the sandbox; refuse to run without it;
-        #   off            - never sandbox.
-        # Only the working directory plus granted additional_dirs are writable
+        # Sandboxing (session setting ``use_bwrap``): bubblewrap when it
+        # probes OK, otherwise unsandboxed with a warning in the result. Only
+        # the working directory plus granted additional_dirs are writable
         # inside the sandbox; everything else is read-only.
-        sandbox_mode = normalize_sandbox_mode((config or {}).get("bash_sandbox"))
         sandbox_warning = ""
-        use_sandbox = sandbox_enabled(config)
-        if not use_sandbox and sandbox_mode != "off":
-            if sandbox_mode == "on":
-                return (
-                    "Error: bash_sandbox=on but bubblewrap (bwrap) is not "
-                    "available or failed to probe. Install bubblewrap or set "
-                    "bash_sandbox to auto/off in config.yaml."
-                )
+        use_sandbox = use_bwrap and bwrap_available()
+        if use_bwrap and not use_sandbox:
             sandbox_warning = (
                 "[sandbox] bubblewrap (bwrap) is not available; bash runs "
                 "without workspace isolation. Install bubblewrap to "
@@ -293,8 +188,10 @@ class BashTool(Tool):
         proc: subprocess.Popen | None = None
         try:
             if use_sandbox:
-                argv = _build_bwrap_argv(
-                    command, [working_dir] + list(additional_dirs or []), session_tmp
+                argv = build_bwrap_argv(
+                    ["bash", "-c", command],
+                    [working_dir] + list(additional_dirs or []),
+                    tmp_bind=session_tmp,
                 )
                 shell = False
             else:
@@ -308,6 +205,7 @@ class BashTool(Tool):
                 text=True,
                 errors="replace",
                 cwd=working_dir,
+                env=clean_env(),
                 start_new_session=True,
             )
             if on_proc:

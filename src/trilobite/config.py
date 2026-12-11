@@ -38,7 +38,6 @@ DEFAULT_CONFIG = {
     "low_quality_images": True,
     "skill_dirs": [],
     "allowed_dirs": [],
-    "bash_sandbox": "auto",
     "max_stream_retries": 10,
     "models": [],
     "default_model": "",
@@ -174,24 +173,6 @@ def get_pid_path() -> Path:
     return get_config_dir() / PID_FILE
 
 
-SANDBOX_MODES = ("auto", "on", "off")
-
-
-def normalize_sandbox_mode(value: object) -> str:
-    """Map a raw ``bash_sandbox`` value to ``auto``/``on``/``off``.
-
-    YAML 1.1 reads unquoted ``on``/``off`` as booleans, so a config written as
-    ``bash_sandbox: off`` arrives as ``False``. Booleans are mapped back to the
-    mode they spell; anything unrecognized falls back to ``auto``.
-    """
-    if value is True:
-        return "on"
-    if value is False:
-        return "off"
-    mode = str(value).strip().lower()
-    return mode if mode in SANDBOX_MODES else "auto"
-
-
 def init_config() -> dict:
     """Ensure the user config dir exists, then load config.
 
@@ -218,7 +199,6 @@ def init_config() -> dict:
             user_config = yaml.safe_load(f) or {}
             config.update(user_config)
 
-    config["bash_sandbox"] = normalize_sandbox_mode(config.get("bash_sandbox"))
     return config
 
 

@@ -31,12 +31,11 @@ from src.trilobite.config import (
     resolve_model_name,
 )
 from src.trilobite.file_access import (
-    detect_line_ending,
-    materialize,
     normalize_dir,
     normalize_dirs,
     resolve_file_path,
 )
+from src.trilobite.file_ops import detect_line_ending, materialize
 from src.trilobite.git_ops import (
     MAX_DIFF_ROWS,
     build_diff_rows,
@@ -48,6 +47,7 @@ from src.trilobite.git_ops import (
 )
 from src.trilobite.image_storage import ext_to_mime, save_image
 from src.trilobite.messages import Image, UserMessage
+from src.trilobite.sandbox import bwrap_available
 from src.trilobite.projects import (
     create_project as projects_create,
     delete_project as projects_delete,
@@ -55,7 +55,6 @@ from src.trilobite.projects import (
     rename_project as projects_rename,
 )
 from src.trilobite.timer import TimerService
-from src.trilobite.tools.bash import sandbox_enabled
 from src.trilobite.version import get_version as get_pkg_version
 
 app = FastAPI(title="Trilobite")
@@ -152,6 +151,9 @@ class ProjectCreate(BaseModel):
 
 class SessionProjectRequest(BaseModel):
     project_id: str | None = None
+
+class UseBwrapRequest(BaseModel):
+    enabled: bool
 
 class RenameRequest(BaseModel):
     name: str
@@ -314,7 +316,13 @@ async def create_session(req: SessionCreate):
     else:
         raise HTTPException(400, "working_dir is required for normal sessions")
 
-    info = {"name": name, "working_dir": str(working_dir), "additional_dirs": [], "created_at": time.time()}
+    info = {
+        "name": name,
+        "working_dir": str(working_dir),
+        "additional_dirs": [],
+        "use_bwrap": True,
+        "created_at": time.time(),
+    }
     if req.mode == "chat":
         info["mode"] = "chat"
     info["model"] = get_default_model_name(config)
@@ -460,6 +468,26 @@ async def set_session_model(name: str, req: ModelSelectRequest):
     return {"status": "ok", "model": req.model}
 
 
+@app.put("/api/sessions/{name}/bwrap")
+async def set_session_bwrap(name: str, req: UseBwrapRequest):
+    """Turn the session's bubblewrap sandbox on or off.
+
+    Persisted to session.json and applied from the next tool call: bash and
+    the file tools both run under the sandbox while it is on.
+    """
+    session_dir = get_sessions_dir() / name
+    if not session_dir.exists():
+        raise HTTPException(404, "Session not found")
+    agent = agents.get(name)
+    if agent is not None:
+        agent.set_use_bwrap(req.enabled)
+    else:
+        info = json.loads((session_dir / "session.json").read_text())
+        info["use_bwrap"] = req.enabled
+        (session_dir / "session.json").write_text(json.dumps(info, indent=2))
+    return {"status": "ok", "use_bwrap": req.enabled}
+
+
 def _load_session_info(session_dir: Path) -> dict:
     """Read ``session.json``, correcting a model choice that no longer names a
     configured model (the ``models`` list in config.yaml can be edited while
@@ -503,6 +531,7 @@ def _get_or_create_agent(name: str) -> Agent:
             depth=info.get("depth", 1),
             sealed=True,
             model_name=info.get("model"),
+            use_bwrap=info.get("use_bwrap", True),
         )
         agent.set_additional_dirs(info.get("additional_dirs", []))
         agents[name] = agent
@@ -516,6 +545,7 @@ def _get_or_create_agent(name: str) -> Agent:
         registry=agents,
         timer_service=timer_service,
         model_name=info.get("model"),
+        use_bwrap=info.get("use_bwrap", True),
     )
     agent.set_additional_dirs(info.get("additional_dirs", []))
     agent.restore_persisted_tokens(info)
@@ -620,13 +650,14 @@ async def fork_session(name: str, req: ForkRequest):
     session_dir.mkdir(parents=True, exist_ok=True)
 
     # Inherit everything that defines the session's identity: model choice,
-    # granted directories, project grouping. The title is derived
-    # from the forked message (same rule as the auto-namer) and finalized via
-    # ``titled`` so the first run never overwrites it.
+    # granted directories, sandbox switch, project grouping. The title is
+    # derived from the forked message (same rule as the auto-namer) and
+    # finalized via ``titled`` so the first run never overwrites it.
     info = {
         "name": " ".join(req.message.split())[:50],
         "working_dir": src_info.get("working_dir", str(Path.cwd())),
         "additional_dirs": src_info.get("additional_dirs", []),
+        "use_bwrap": src_info.get("use_bwrap", True),
         "model": src._model_name,
         "titled": True,
         "created_at": time.time(),
@@ -670,6 +701,7 @@ async def fork_session(name: str, req: ForkRequest):
         registry=agents,
         timer_service=timer_service,
         model_name=info["model"],
+        use_bwrap=info.get("use_bwrap", True),
     )
     agent.set_additional_dirs(info["additional_dirs"])
     agents[session_id] = agent
@@ -880,8 +912,10 @@ def _fs_roots(agent: Agent) -> list[Path]:
 def _fs_resolve(agent: Agent, path: str) -> Path:
     """Resolve a file-manager path, enforcing the workspace boundary."""
     # Mirrors the agent's file tools: /tmp is remapped onto the session
-    # scratch only while the bash sandbox binds it there (see execute_tool).
-    session_tmp = agent.session_dir / "tmp" if sandbox_enabled(agent.config) else None
+    # scratch only while the sandbox binds it there (see execute_tool).
+    session_tmp = (
+        agent.session_dir / "tmp" if agent.use_bwrap and bwrap_available() else None
+    )
     filepath, error, perm_path = resolve_file_path(
         path, Path(agent.working_dir), agent.all_additional_dirs, session_tmp
     )

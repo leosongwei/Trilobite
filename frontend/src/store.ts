@@ -870,6 +870,13 @@ export function useStore() {
     // upload button follows the switch automatically.
   }
 
+  async function setUseBwrap(enabled: boolean) {
+    if (!state.currentSession) return
+    await api.setUseBwrap(state.currentSession, enabled)
+    const s = state.sessions.find((x) => x.id === state.currentSession)
+    if (s) s.use_bwrap = enabled
+  }
+
   async function addDir(path: string) {
     if (!state.currentSession) return
     state.additionalDirs = await api.addDir(state.currentSession, path)
@@ -971,6 +978,7 @@ export function useStore() {
     sendMessage,
     stopAgent,
     selectModel,
+    setUseBwrap,
     addDir,
     removeDir,
     renameSession,

@@ -86,12 +86,12 @@ grep -E "^def .*\(self\):$" app.py
 
 ### 新增模块 `src/trilobite/git_ops.py`
 
-轻量 git 封装（与 `file_discovery.py` 同风格，subprocess 调用、无第三方依赖）：
+轻量 git 封装（与 `file_ops.py` 同风格，subprocess 调用、无第三方依赖）：
 
 * `is_git_repo(root)` → bool（`git rev-parse --is-inside-work-tree`）
 * `list_dir(root, relpath)` → 单个目录的条目清单 + git 状态：
   * git 仓库：`git ls-files -z -- <dir>` 取 tracked 文件 + `git ls-files -z -o --exclude-standard -- <dir>` 取未跟踪非忽略文件（被 .gitignore 忽略的目录如 `.venv`/`node_modules` 天然不出现；`-z` 保证中文等非 ASCII 路径不被转义），再配合 `git status --porcelain -z -- <dir>` 标记 `modified/added/deleted/untracked`，其余为 `clean`
-  * 非 git 仓库：`os.listdir`（复用 `file_discovery._NOISE_DIRS` 剪枝噪音目录），全部标记 `untracked`
+  * 非 git 仓库：`os.listdir`（复用 `file_ops.NOISE_DIRS` 剪枝噪音目录），全部标记 `untracked`
 * `list_branches(root)` → 分支名列表 + 当前分支（`git for-each-ref refs/heads` + `git symbolic-ref --short HEAD`）
 * `ref_exists(root, ref)` → 该 ref 是否解析为提交（分支、tag、`origin/main`、`HEAD` 均可）
 * `default_diff_base(root)` → **仓库主干分支的自动探测**（不假设分支名），依次取：当前分支（当它本身就是 `main`/`master`/`trunk` 且已存在）→ 远端 HEAD（`refs/remotes/origin/HEAD`，同名本地分支优先于 `origin/<name>`）→ 已存在的 `main`/`master`/`trunk` 本地分支 → 当前分支 → `HEAD`；仓库无提交或无 git 时返回 `""`（没有可比基线）

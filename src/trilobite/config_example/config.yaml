@@ -57,7 +57,3 @@ allowed_dirs: []
 # 中断/调用工具后断链）、或空完成（无正文无工具调用）都会丢弃本轮部分
 # 输出并重发相同请求。
 max_stream_retries: 10
-# bash 沙箱（仅 Linux，依赖 bubblewrap/bwrap）：auto=探测到就用、否则裸跑并提示；
-# on=强制沙箱、不可用则拒绝执行；off=关闭沙箱。沙箱内仅工作目录和已授权目录可写。
-# 未加引号的 on/off 会被 YAML 读成布尔值，加载时同样按 on/off 处理。
-bash_sandbox: auto

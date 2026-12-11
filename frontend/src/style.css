@@ -462,6 +462,20 @@ body {
   color: var(--text-muted);
   flex-shrink: 0;
 }
+/* Sandbox switch: a checkbox row under the model selector. */
+.session-info .bwrap-row {
+  cursor: pointer;
+  user-select: none;
+}
+.session-info .bwrap-row input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.session-info .bwrap-label {
+  color: var(--text);
+  cursor: pointer;
+}
 .session-info .info-value {
   color: var(--text);
   overflow: hidden;

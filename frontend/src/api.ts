@@ -61,6 +61,14 @@ export async function setSessionModel(id: string, model: string): Promise<void> 
   })
 }
 
+export async function setUseBwrap(id: string, enabled: boolean): Promise<void> {
+  await authFetch(`/api/sessions/${encode(id)}/bwrap`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+}
+
 export async function getSessions(): Promise<Session[]> {
   const res = await authFetch('/api/sessions')
   return res.json()

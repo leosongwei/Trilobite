@@ -142,6 +142,14 @@
           <span class="info-value" :title="currentModelDesc">{{ currentModelName }}</span>
           <button class="model-conf-btn" title="模型配置：切换主模型，下一次发送生效" @click="openModelModal">Model Conf</button>
         </div>
+        <label
+          v-if="modelSelectorVisible"
+          class="info-row bwrap-row"
+          title="沙箱开关：bash 与文件工具（read/write/edit/glob/grep）在 bubblewrap 沙箱内执行；关闭后直接访问宿主"
+        >
+          <input type="checkbox" :checked="useBwrapEnabled" @change="handleUseBwrap" />
+          <span class="info-label bwrap-label">Use bwrap</span>
+        </label>
         <details>
           <summary>Allowed directories ({{ treeDirs.length }})</summary>
           <div v-if="treeDirs.length === 0" class="requests-empty">
@@ -247,7 +255,7 @@ const emit = defineEmits<{
 // highlighting always compares the working tree against it.
 const props = defineProps<{ base: string; requestsTick?: number; sidebarWidth: number }>()
 
-const { state, selectSession, createSession, deleteSession, addDir, renameSession, approveRequest, rejectRequest, createProject, deleteProject, renameProject, setSessionProject, selectModel } = useStore()
+const { state, selectSession, createSession, deleteSession, addDir, renameSession, approveRequest, rejectRequest, createProject, deleteProject, renameProject, setSessionProject, selectModel, setUseBwrap } = useStore()
 const { theme, toggleTheme } = useTheme()
 const workingDir = ref('')
 const newDir = ref('')
@@ -330,6 +338,20 @@ const currentModelDesc = computed(() => {
   const m = state.models.find((x) => x.name === currentModelName.value)
   return m ? `${m.model} · ${m.api_url}` : currentModelName.value
 })
+
+// Session sandbox switch (persisted per session; sessions without the field
+// predate it and default to on).
+const useBwrapEnabled = computed(() => currentSessionObj.value?.use_bwrap !== false)
+
+async function handleUseBwrap(e: Event) {
+  const target = e.target as HTMLInputElement
+  try {
+    await setUseBwrap(target.checked)
+  } catch (err) {
+    target.checked = !target.checked
+    alert(err instanceof Error ? err.message : String(err))
+  }
+}
 
 function openModelModal() {
   pendingModel.value = currentModelName.value
