@@ -120,11 +120,6 @@
               @click="startEditName"
             ><span class="ms ms-edit-square"></span></button>
           </template>
-          <button
-            class="icon-btn info-toggle"
-            :title="infoCollapsed ? '展开会话信息' : '折叠会话信息（只保留 session / cwd / project）'"
-            @click="toggleInfoCollapsed"
-          >{{ infoCollapsed ? '▸' : '▾' }}</button>
         </div>
         <div class="info-row">
           <span class="info-label">cwd:</span>
@@ -190,6 +185,11 @@
             </div>
           </div>
         </details>
+        <button
+          class="info-collapse-bar"
+          :title="infoCollapsed ? '展开会话信息' : '折叠会话信息（只保留 session / cwd / project）'"
+          @click="toggleInfoCollapsed"
+        >{{ infoCollapsed ? '▼' : '▲' }}</button>
       </div>
       <div v-if="!state.isSubagent && state.currentSession" class="sidebar-tree">
         <div class="sidebar-tree-header">
