@@ -1,6 +1,6 @@
 # WBS（Work Breakdown Structure）实施设计
 
-> 状态：**设计稿，未实现**。本文是 `doc/draft_wbs.md` 的完整化设计，覆盖**数据语义、SQLite 数据库设计与抗断电方案、WI 模板、系统架构、Agent 集成、交互设计、API、实施计划**。实现完成后应据此提炼产品文档 `doc/product/wbs.md`。
+> 状态：**设计稿，未实现**。本文是 `doc/draft_wbs.md` 的完整化设计，覆盖**数据语义、SQLite 数据库设计与抗断电方案、WI 模板与插入顺序、系统架构、Agent 集成（含单一 `wbs` 工具设计）、交互设计、API、典型用例、实施计划**。实现完成后应据此提炼产品文档 `doc/product/wbs.md`。
 
 ## 一、目标与非目标
 
@@ -33,7 +33,7 @@
 | owner WI | 拥有某任务列表的 WI，即子 WI 的父 WI。role→session 映射挂在 owner 上 |
 | role | 执行角色字符串。`user` 是**保留角色**：表示该 WI 由人工完成，调度器不派发 |
 | auto session / WBS 会话 | 由 WBS 调度器创建、用于承担某 `(owner, role)` 工作的会话，`kind = "wbs"` |
-| 评审 WI | `is_review_wi = true` 的原子 WI，用 `WI_review_complete` 关闭，通过/驳回两种结果 |
+| 评审 WI | `is_review_wi = true` 的原子 WI，用 `wbs review` 关闭（带 `passed`），通过/驳回两种结果 |
 | 迭代 | 评审驳回产生的任务段复制，名称后缀 `-iter N`，`iteration` 列记次数 |
 
 ### 2.1 状态机
@@ -61,7 +61,9 @@ CLS / CAN 是终态，不可回退；要重做只能通过评审驳回产生迭�
 - **非原子 WI 的状态是推导值**（同一事务内维护）：
   - 派发某原子 WI 时，其**所有祖先**从 `ASN` 提升为 `WRK`；
   - 某 WI 的所有子 WI 都进入终态后，父 WI 置 `CLS`（含"有子被 CAN"的情形）；父 WI 被显式取消时才置 `CAN`。
+  - 因此**向非原子父追加子 WI 时父状态自动重算**：CLS 的分解节点被追加任务后，`complete_time` 清空、状态回到 `ASN`（或 `WRK`，若新子里有已在跑的），并写一条 `kind='system'` 的 note（"追加 N 个任务，分解节点重新打开"）。这不算"终态回退"——回的只是**分解节点**的派生状态，子 WI 的完成历史一字不动；**原子 WI 的 `CLS`/`CAN` 仍然不可回退**。`CAN` 的父不接受追加（取消是明确决定，要重做请新建父 WI）。
 - 已有子 WI 的 WI 被清空 `role`、`is_review_wi`（加第一个子任务时）；已有子 WI 的 WI 不允许再被当作任务派发。
+- **禁止把正在当原子任务执行的 WI 变成非原子 WI**：父 WI 无子且状态为 `WRK` 时拒绝追加子 WI（它此刻正被某个 role 会话执行，改性质会让"谁在完成谁"说不清）；父无子且为 `ASN` 则允许（转成分解节点）。
 
 ### 2.2 顺序与并行
 
@@ -82,7 +84,7 @@ CLS / CAN 是终态，不可回退；要重做只能通过评审驳回产生迭�
 
 ### 2.4 评审与迭代
 
-评审 WI 由 `WI_review_complete(passed)` 关闭：
+评审 WI 由 `wbs review`（带 `passed`）关闭：
 
 - `passed = true` → `CLS`，`review_result = 'passed'`，等价于普通 WI 完成。
 - `passed = false` → `CLS`，`review_result = 'rejected'`，并在**同一事务**里执行迭代复制：
@@ -144,7 +146,7 @@ final review        = 500 + 200 = 700      （= 最后一个拷贝 600 + 与原 
 
 配套语义：
 
-- 迭代 WI 的 `role` 不变，因此**由同一个 role 会话执行**——评审会话天然带着上一轮的上下文与评审意见，`WI_inspect` 也能读到原 WI 的 notes。
+- 迭代 WI 的 `role` 不变，因此**由同一个 role 会话执行**——评审会话天然带着上一轮的上下文与评审意见，`wbs get` 也能读到原 WI 的 notes。
 - 复制根节点自动追加一条 `author='scheduler'` 的系统 note：`由 WI00xxx 第 N 次迭代生成`。
 - `iteration` 存列而不是靠正则解析名字（名字是可改的展示字段，序号/次数必须可查）。
 - 评审驳回的 WI 自身**不复活**，历史只增不改（这也是"CLS 不可回退"的原因）。
@@ -212,6 +214,23 @@ item:                        # 树根；children 递归
 - **实例化落库与手写创建同一条路径**：模板渲染成节点 spec 列表，交给 `store.create_tree(specs, parent_wi, project_id)`，**一个事务**建整棵树（要么全建、要么全不建），叶子 `status = ASN`；`project_id` 缺省沿用入参（可为空）。
 - **实例化时机**：调度器运行中也可以应用模板，新 `ASN` 的 WI 下一个 tick 就被派发（受顺序约束）。
 - **模板不是数据**：模板本身不入库、不参与调度，只是"创建 WI 的脚本"；改名/删除模板不影响已创建的 WI。
+
+### 2.7 追加与插入（控制顺序）
+
+创建 WI 时"放在父 WI 的什么位置"是一等参数，工具、REST、UI 共用同一套语义（`store.create_tree(..., place=...)`）：
+
+| `place` | 含义 | 序号计算 |
+|---|---|---|
+| `end`（缺省） | 追加到父的任务列表**末尾** | 从 `max(兄弟 sequence_num) + 100` 起，按入参顺序每项 +100 |
+| `before_wi` | 插在某个兄弟**之前** | 在该兄弟与其前一个序号组之间开缝 |
+| `after_wi` | 插在某个兄弟**之后** | 在该兄弟组与其后一个序号组之间开缝 |
+| 显式 `sequence_num` | 逐项给序号 | 原样使用（同序号 = 并行组，需自己保证意图） |
+
+- **开缝与重排**：缝隙不足（新序号会与相邻组撞车或差 < 1）时，在同一事务里**按组重排**父任务列表——把父的兄弟按 `(sequence_num, wi_number)` 分组（同序号的算一组，判定并列关系时保持并列），从 100 起以 100 为步长重新编号，然后再插入。重排只改 `sequence_num`，不动状态/历史/会话；因为判定只看"比它小的序号组是否全终态"，重排不改变任何已发生事实。
+- **插入的点必须与插入的项同父**：`before_wi`/`after_wi` 必须是 `parent_wi` 的直接子；跨父移动不在创建路径上做（见下）。
+- **移动既有 WI（改顺序）**：`PATCH`（REST）/ `wbs update` 可改 `seq`（`ASN` 才允许）或把某个 `ASN` 子树整体挂到另一个合法父下（`move_to` + `place`）；同样触发按组重排。`WRK`/终态的 WI 不可移动（正在跑的东西不挪）。
+- **不自动启动**：创建本身从不触发 run——是否开跑由调度器的闸门决定（§六.9）与人工节点（`role='user'`）的位置决定；想"先让我看一眼再跑"，就在新任务前放一个 `user` 角色的闸口 WI（见 §十一 用例）。
+- **`dry_run`**：创建/移动都支持 `dry_run=true`，只返回"将会创建/将会重排成什么样（含计算出的 `sequence_num`）"而不写库，供 agent 与用户先确认顺序。
 
 ## 三、数据库设计
 
@@ -419,13 +438,13 @@ WBS 库之外只有两类事实：`sessions/<id>/session.json`（本会话属于
 │  WorkItemScheduler（asyncio，1s tick）          Agent 注册表 agents: dict[str, Agent]         │
 │   ├─ dispatch_ready()  → store.dispatch()      ├─ auto session Agent（kind='wbs'）           │
 │   ├─ reconcile()       ← agent.is_running()    │    · WbsAgentPermission + WBS 提示词        │
-│   ├─ nudge / stall 策略                        │    · 虚拟工具 WI_complete/… 由 Agent 执行    │
+│   ├─ nudge / stall 策略                        │    · 虚拟工具 wbs（子命令）由 Agent 执行    │
 │   └─ 观察 run 结束（broker.is_running）        └─ 普通会话 / subagent（手工会话不限并发）     │
 │                                                                                             │
 │  AutoSessionLimiter（concurrency.py，全局一份）：try_acquire / acquire / release              │
 │   ← 调度器派发前 try_acquire（不阻塞）；subagent 与 WBS 会话的 run 在结束时 release           │
 └───────────────┬──────────────────────────────▲──────────────────────────────────────────────┘
-                │ 读写（同步、单连接、事务）     │ 工具调用（WI_complete / WI_review_complete / WI_inspect）
+                │ 读写（同步、单连接、事务）     │ 工具调用（wbs: get/list/create/complete/review…）
         ┌───────▼─────────┐            ┌───────┴──────────────┐
         │  WorkItemStore  │            │  Agent._wbs（注入）  │
         │  （领域操作）    │            │  on_wi_close/review  │
@@ -445,14 +464,15 @@ WBS 库之外只有两类事实：`sessions/<id>/session.json`（本会话属于
 | 文件 | 内容 |
 |---|---|
 | `src/trilobite/wbs_db.py` | 连接与 PRAGMA、`apply_migrations`、`quick_check`/备份/轮转/损坏恢复、`transaction()` 上下文管理器（`BEGIN IMMEDIATE`，禁止事务内 await）、`get_wbs_db_path()` |
-| `src/trilobite/wbs_store.py` | 领域层：创建/更新/删除 WI、`create_tree(specs, parent_wi, project_id)`（整树单事务，模板与 `WI_create` 共用）、`close_item`、`cancel_item`、`review_item`（含迭代复制）、`inspect_item`、`dispatch_item`（WRK 迁移 + attempts/nudges）、`role_session_*`、`ready_items()`（就绪判定 SQL）、`todo()`、`filters` 查询、`bump_version()`（供前端轮询） |
+| `src/trilobite/wbs_store.py` | 领域层：`create_tree(specs, parent_wi, place, project_id, dry_run)`（整树单事务，模板/`wbs create`/UI 共用，含序号计算与按组重排）、`update_item`（名字/描述/角色/序号/换父）、`list_items`、`close_item`、`cancel_item`、`review_item`（含迭代复制）、`inspect_item`、`dispatch_item`（WRK 迁移 + attempts/nudges）、`role_session_*`、`ready_items()`（就绪判定 SQL）、`todo()`、`filters` 查询、`bump_version()`（供前端轮询） |
 | `src/trilobite/wi_templates.py` | 模板发现与渲染：`get_template_dir()`、`discover_templates()`（扫 `*.yaml`/`*.yml`，热加载）、`parse_template()`（YAML → 树 spec + 校验错误）、`render(item, values)`（`{{ param }}` 单趟替换 + 缺参校验）、`instantiate(id, values, parent_wi, project_id)`（调 `store.create_tree`）、空目录写 `example.yaml` |
 | `src/trilobite/wbs_scheduler.py` | `WorkItemScheduler`：`start()/shutdown()`、`_tick()`（1s）、`dispatch_ready()`、`reconcile()`、`create_role_session()`、`compose_task_prompt()`、nudge/stall 策略、`on_wi_closed()`（工具回调后的补动作：置会话 idle、触发下一次 tick） |
 | `src/trilobite/wbs_session.py`（可选，也可并入 scheduler） | 自动会话的创建/恢复：写 `session.json`（含 `wbs_*` 字段）、构造 `Agent`、注册进 `agents` |
-| `src/trilobite/tool_call.py` | 新增虚拟工具定义 `WI_COMPLETE_DEF` / `WI_REVIEW_COMPLETE_DEF` / `WI_INSPECT_DEF` / `WI_TEMPLATE_LIST_DEF` / `WI_TEMPLATE_APPLY_DEF` / `WI_CREATE_DEF`（仅定义，执行在 Agent） |
-| `src/trilobite/permission.py` | `WbsAgentPermission`（文件类工具 + 关闭/查看类 WI 工具；不含 `task`/`sleep_until`）；`AgentPermission.extra_tool_defs` 通用机制；`PrimaryPermission.extra_tool_defs = (WI_INSPECT/TEMPLATE_LIST/TEMPLATE_APPLY/WI_CREATE)`（手工会话可建 WI，不可关闭） |
+| `src/trilobite/tool_call.py` | 新增**一个**虚拟工具定义 `WBS_TOOL_DEF`（`{cmd, args}` 松散 schema；具体参数校验在 `wbs_tools.py`） |
+| `src/trilobite/wbs_tools.py` | `wbs` 工具的洋葱层：子命令 registry（名字、一句话摘要、可见的会话种类、参数归一化、handler）+ `help` 渲染（本会话可用命令 / 单命令用法+例子）+ 别名与 `WI00123`/`423` 归一化 + 统一错误文案（`unknown command/argument`、越权、缺参都给 usage） |
+| `src/trilobite/permission.py` | `WbsAgentPermission`（文件类工具 + `task` + `WBS_TOOL_DEF`；`exposes_sleep = False`）；`AgentPermission.extra_tool_defs` 通用机制；`PrimaryPermission.extra_tool_defs = (WBS_TOOL_DEF,)`（工具同款，差异在子命令可见性） |
 | `src/trilobite/prompts.py` | `WBS_SESSION_PROMPT`（系统提示词追加段）、`WBS_TASK_TEMPLATE`（任务注入）、`WBS_REVIEW_FEEDBACK_TEMPLATE`（驳回意见注入）、`WBS_TOOLS_PROMPT`（主会话的模板/创建工具用法段） |
-| `src/trilobite/agent.py` | `wbs_role` / `wbs_owner_wi` / `wbs_service` 参数（`wbs_service` 注入**所有** server 会话）；`limiter` 参数（§六.9）+ `is_auto_session` + run 起始 acquire / `finally` release；`kind` 增加 `'wbs'`；提示词追加（主会话追加 `WBS_TOOLS_PROMPT`）；`extra_tool_defs` 广告；WI 工具执行分支 + `wi_closed` 终止语义；`snapshot` 增加 wbs 与并发字段 |
+| `src/trilobite/agent.py` | `wbs_role` / `wbs_owner_wi` / `wbs_service` 参数（`wbs_service` 注入**所有** server 会话，`wbs` 工具据此可用）；`limiter` 参数（§六.9）+ `is_auto_session` + run 起始 acquire / `finally` release；`kind` 增加 `'wbs'`；提示词追加（主会话追加 `WBS_TOOLS_PROMPT`）；`extra_tool_defs` 广告；**单个** `tool_name == "wbs"` 路由分支 → `wbs_tools.dispatch()` + `wi_closed` 终止语义；`snapshot` 增加 wbs 与并发字段 |
 | `src/trilobite/concurrency.py` | `AutoSessionLimiter`（`try_acquire` / `acquire` / `release` / `running` / `limit` / `queued`）+ `create_limiter(config)`（读 `max_auto_sessions`，非法回落 4 并告警） |
 | `src/trilobite/config_example/config.yaml` | 新增 `max_auto_sessions: 4`（唯一的配置增量，见 §六.9） |
 | `src/trilobite/server.py` | startup 装配（db → store → scheduler，`load/recover` + `start()`）、shutdown（`await scheduler.shutdown()` → checkpoint → 备份）、`/api/wbs/*` 路由（含模板）、`_get_or_create_agent` 支持 wbs 会话、`create_session_internal()` 抽出供调度器复用、删除会话时拒绝删除被 WBS 引用的会话 |
@@ -500,6 +520,8 @@ async def run_once(self):
     if not self.store.scheduler_enabled():
         return self.store.prune_events()
     self.reconcile()              # 观察运行中的会话是否已结束（§六.6）
+    if self.limiter.waiting:      # 有 run 在排队等配额（父会话等 subagent）→ 让路，不派新活
+        return
     for item in self.store.ready_items(limit=DISPATCH_PER_TICK):  # 常量 8
         if not self.limiter.try_acquire():          # 全局并发配额（§六.9），没有空位就留给下一个 tick
             break
@@ -583,10 +605,12 @@ auto session 就是一个普通会话目录（`sessions/<uuid32>/`），`session
 class WbsAgentPermission(AgentPermission):
     tool_names = ALL_TOOL_NAMES                       # read/glob/grep/edit/write/bash/TodoList/skill
     advertised_tool_names = ALL_TOOL_NAMES
-    extra_tool_defs = (WI_COMPLETE_DEF, WI_REVIEW_COMPLETE_DEF, WI_INSPECT_DEF)
-    exposes_task = False; exposes_sleep = False        # 不派生 subagent、不挂起
+    extra_tool_defs = (WBS_TOOL_DEF,)                  # 唯一 WI 入口；子命令的可见范围见 §六.5
+    exposes_task = True; exposes_sleep = False          # 可派生 subagent；不可挂起（没有自主时间）
     block_message = "Error: {tool} tool is not available to a WBS session."
 ```
+
+WBS 会话的 `task` 派生与主会话完全一致：子 agent 固定用 `ExploreSubagentPermission` / `GeneralSubagentPermission`（无 `task`、无 WI 工具），`depth` 校验照旧生效（WBS 会话 depth=0 → 子 agent depth=1 → 不可能三层）。子 agent 的 `parent_session` 指向 WBS 会话，sidebar 里自然是它的子节点，删除会话时按既有规则级联删除。
 
 `AgentPermission` 增加通用机制（最小改动）：
 
@@ -603,7 +627,7 @@ def intercept(self, tool_name):
     ...existing flags...
 ```
 
-`PrimaryPermission` / 两个 subagent 权限保持不变（`extra_tool_defs` 缺省空）；`PrimaryPermission` 额外广告创建类工具（见 §六.5 矩阵），两个 subagent 权限**不**广告任何 WI 工具（subagent 更不该造任务）。
+`PrimaryPermission` 增加 `extra_tool_defs = (WBS_TOOL_DEF,)`——**两个权限广告同一个工具**，差别只在 `wbs` 的 `help` 与命令可见性（§六.5）；两个 subagent 权限**不**广告 `wbs`（subagent 更不该造任务、也不该看到 WBS 结构）。
 
 ### 六.3 提示词
 
@@ -617,23 +641,27 @@ else:                   role_prompt = SYSTEM_PROMPT + "\n\n" + WBS_TOOLS_PROMPT 
 
 `prompts.py` 新增 `WBS_SESSION_PROMPT`（所有 WBS 会话共用）+ `WBS_ROLE_PROMPTS`（可选的角色补充，如 builder/reviewer 的默认职责）+ `wbs_system_prompt(role)` + `WBS_TOOLS_PROMPT`（主会话的创建类工具用法）。
 
-`WBS_TOOLS_PROMPT`（主会话）要点：
+`WBS_TOOLS_PROMPT`（主会话）要点——**刻意短**：只讲"有这个工具 + 怎么自学 + 几条纪律"，参数细节全部留给 `wbs help`，不在系统提示词里重复一遍。
 
-- WBS 是什么、WI 树/角色/序号/评审的极简说明（够用即可，不喧宾夺主）。
-- **什么时候用**：用户要求"拆解/规划/按流程建任务""用模板建一套任务"时；不要因为任何编码任务就顺手建 WI。
-- **先看模板**：`WI_template_list` → 选模板 → **缺的必填参数先问用户**，不猜；参数值来自用户原话。
-- **没有合适模板**时用 `WI_create` 手写结构，并把结构（序号/角色/评审点）先跟用户确认再落库。
-- 创建后把 `WI` 号报给用户，说明"调度需要用户自行开启"（默认暂停）。
-- 不要修改/关闭 WI（没有这些工具）；要调整请让用户在 WorkItems 视图里操作。
+- WBS 是什么、WI 树/角色/序号/评审的极简说明（两三句，够用即可）。
+- **唯一入口**：所有 WI 操作都走 `wbs` 工具。**先用 `{cmd:"help"}` 看本会话可用的子命令**，再用 `{cmd:"help", args:{cmd:"<cmd>"}}` 看某个子命令的参数与例子；不确定就查 help，不要凭记忆猜参数名（工具会报 `unknown argument` 并给出用法）。
+- **什么时候用**：用户要求"拆解/规划/按流程建任务""用模板建一套任务""往某个父 WI 里加几个任务"时；不要因为任何编码任务就顺手建 WI。
+- **先查再改**：动手前用 `list` / `get` 找到目标（父 WI 号、它现有的最后一个序号、哪些兄弟还在跑），不要凭猜的编号写库。
+- **先看模板**：`template.list` → 选模板 → **缺的必填参数先问用户**，不猜；参数值来自用户原话。
+- **顺序就是语义**：缺省 `place:"end"`；要插中间用 `place:"before"/"after"` + `anchor`；一次建多个同一父下的任务时**顺序即 `items` 顺序**。涉及顺序的写操作先 `dry_run:true`，把算出来的序号念给用户听，确认后再真写。
+- **不要自动启动**：创建从不触发 run；用户说"先别跑/我先看一眼"时，在新增任务**前面**放一个 `role:"user"` 的 WI 当人工闸口（§十一 用例）。
+- **纠错用 `update` / `cancel`**（前者挪位置/改名，后者软取消保留历史）；真删除只在 UI 里做。
+- 创建/修改后把 `WI` 号与生效序号报给用户，并说明"调度需要用户自行开启"（默认暂停）。
 
 系统提示词追加段要点（草稿"其他必要信息（TODO）"的落地）：
 
 - **身份**：你是一个 WBS 自动会话，角色 `{role}`，为一个原子 WI 工作；你是可复用会话——完成一个 WI 后进入空闲，等待被派下一个 WI。
 - **树与顺序概念**：WI 树、非原子/原子、`sequence_num` 顺序与同序号异角色并行、`user` 角色由人完成；这些只是让你理解上下文，**你只对自己被指派的那个 WI 负责**。
-- **收尾纪律（硬性）**：工作结束时**必须**调用 `WI_complete`（普通 WI）或 `WI_review_complete`（评审 WI，带 `passed`）。不调用即视为未完成，调度器会提醒你；提醒后仍不调用，该 WI 会被标记停滞并等人介入。
+- **收尾纪律（硬性）**：工作结束时**必须**调用 `wbs {cmd:"complete"}`（普通 WI）或 `wbs {cmd:"review"}`（评审 WI，带 `passed`）。不调用即视为未完成，调度器会提醒你；提醒后仍不调用，该 WI 会被标记停滞并等人介入。参数忘了就 `{cmd:"help", args:{cmd:"complete"}}`。
 - **reviewer 角色**：以批判视角核对上游交付物，给出可执行的驳回理由（写进 `notes`），不要直接改代码——除非该 WI 描述里明确要求。
-- **边界**：不修改与自己 WI 无关的文件；`WI_inspect` 只读；不要绕过 WI 描述里的范围。
-- **没有** `task`（不能派生 subagent）与 `sleep_until`（没有可被唤醒的自主时间）。
+- **边界**：不修改与自己 WI 无关的文件；`wbs` 的 `get`/`list` 只读（你**没有** `create`/`update`/`cancel`/`template.*`），不要试图绕过去改结构。
+- **可以用 `task` 派生 subagent**：适合把当前 WI 里**可并行的细粒度探查**外包出去（reviewer 同时核对 3 个模块、builder 同时摸清 3 处调用点）。要点：subagent **看不到本会话历史与 WI 上下文**，prompt 必须自包含（要查什么、在哪、返回什么格式）；它**不能**关闭 WI（没有 WI 工具），结论只回到你这里；不要把整个 WI 甩给 subagent 来逃避收尾责任；一次调用的并行度受全局配额（`max_auto_sessions`）约束，超出的会排队。
+- **没有** `sleep_until`（没有可被唤醒的自主时间）。
 
 ### 六.4 任务注入（普通 user 消息，非 system）
 
@@ -664,8 +692,12 @@ Current Task:
 {该 WI 的历史 notes（含上一轮评审意见），无则 (none)}
 
 Closing:
-  完成后调用 WI_complete(wi_number=WI00423, notes="…")；
-  若这是评审 WI，改用 WI_review_complete(passed=true|false, notes="…")。
+  完成后调用 wbs {cmd:"complete", args:{wi:423, notes:"…"}}；
+  若这是评审 WI，改用 wbs {cmd:"review", args:{wi:423, passed:true|false, notes:"…"}}。
+
+Delegation (optional):
+  可并行拆分的探查可用 task 派生 subagent；它们看不到本会话历史，
+  prompt 必须自包含，结论以 <task_result> 回填。它们不能关闭 WI。
 </WI_scheduler>
 ```
 
@@ -675,124 +707,150 @@ Closing:
 - 驳回意见走 `WBS_REVIEW_FEEDBACK_TEMPLATE`，作为**同一条注入消息的追加段**（不额外发一条消息，避免一条派发触发两个 run）。
 - 模型可以自行读文件/跑命令，历史里此前的轮次天然保留（同一 role 会话复用）——这是把 role 会话按 owner 复用的最大收益：评审者记得上一轮的争点。
 
-### 六.5 虚拟工具协议
+### 六.5 唯一入口：虚拟工具 `wbs`（子命令式）
 
-六个工具都是"仅 LLM 可见、执行在 Agent"，与 `task`/`sleep_until` 完全同构。按会话种类分发（由 `extra_tool_defs` 广告，见 §六.2）：
+WI 操作**只有一个工具**：`wbs`。它是虚拟工具（仅 LLM 可见、执行在 Agent），与 `task`/`sleep_until` 同构，但内部是**子命令 + 自由参数**，靠 `help` 自描述——而不是每件事一个工具定义。
 
-| 工具 | 用途 | 主会话 | WBS 会话 |
-|---|---|:--:|:--:|
-| `WI_complete` | 关闭当前原子 WI | — | ✓ |
-| `WI_review_complete` | 关闭评审 WI（通过/驳回） | — | ✓ |
-| `WI_inspect` | 查看 WI 详情 / 子树 / notes | ✓ | ✓ |
-| `WI_template_list` | 列出可用 WI 模板（含参数与结构预览） | ✓ | — |
-| `WI_template_apply` | 按模板实例化一棵 WI 树 | ✓ | — |
-| `WI_create` | 按给定结构手工建一棵 WI 树 | ✓ | — |
+为什么不拆成多个工具：9 个近似名字（`WI_complete` / `WI_review_complete` / `WI_inspect` / `WI_list` / `WI_update` / `WI_cancel` / `WI_template_list` / `WI_template_apply` / `WI_create`）常驻上下文要上百行 JSON schema，模型还极易挑错；合并后顶层 schema 只有两个键，子命令的细节**按需**才付 token，且每个会话种类看到的能力天然收窄。
 
-不给 WBS 会话创建类工具的理由：它职责单一（干完当前 WI 就收工），让它自己造任务会破坏调度语义（新 WI 归哪个 owner、谁来评审都无从约束）。
-
-**关闭类 + 查看类**（执行在 `Agent.run` 分支）：
+#### 工具定义（顶层 schema 刻意做小）
 
 ```jsonc
-// WI_complete
-{"name":"WI_complete",
- "description":"Close the current atomic work item as completed. Call this exactly once when your assigned work is finished. The session then goes idle and waits for the next item.",
+{"name":"wbs",
+ "description":"Work-item (WBS) operations: inspect/search items, create or modify them, close your own task, apply YAML templates. Available commands differ per session type — call {\"cmd\":\"help\"} first, and {\"cmd\":\"help\",\"args\":{\"cmd\":\"<command>\"}} for one command's arguments and example.",
  "parameters":{"type":"object","properties":{
-   "wi_number":{"type":"integer","description":"The WI number you were assigned"},
-   "notes":{"type":"string","description":"What you did, decisions, and anything the next role must know"}},
-  "required":["wi_number","notes"]}}
-
-// WI_review_complete
-{"name":"WI_review_complete","parameters":{"type":"object","properties":{
-   "wi_number":{"type":"integer"},
-   "passed":{"type":"boolean","description":"true = approved, false = rejected (triggers an iteration)"},
-   "notes":{"type":"string","description":"Why it passed/failed; for a rejection, exactly what must change"}},
-  "required":["wi_number","passed","notes"]}}
-
-// WI_inspect
-{"name":"WI_inspect","parameters":{"type":"object","properties":{
-   "wi_number":{"type":"integer"},
-   "include_notes":{"type":"boolean","description":"Also return the note history (default false)"}},
-  "required":["wi_number"]}}
+   "cmd":{"type":"string","description":"command name, e.g. \"get\", \"create\", \"complete\"; use \"help\" when unsure"},
+   "args":{"type":["object","array"],
+           "description":"free-form arguments for the command: an object of named args, or a positional list"}},
+  "required":["cmd"]}}
 ```
 
-**创建类（仅主会话）**：
+参数约定（"输入相对自由"的具体含义）：
 
-```jsonc
-// WI_template_list —— 无必填参数，直接返回模板目录快照
-{"name":"WI_template_list",
- "description":"List the WBS templates available in the config folder (~/.config/trilobite/wi_template). Each entry shows its id, description, parameters (name/required/default) and a compact item-tree preview. Call this before WI_template_apply.",
- "parameters":{"type":"object","properties":{
-   "preview":{"type":"boolean","description":"Include the item tree preview (default true)"}}}}
+- **只有 `cmd` + `args` 两个顶层键**。`args` 可以是**具名对象**，也可以是**位置数组**：`{cmd:"cancel", args:[423,"做错了"]}` ≡ `{cmd:"cancel", args:{wi:423, notes:"做错了"}}`；每个子命令的位置顺序写在 `help` 里（`create` 的数组形态直接就是 `items` 列表，`parent`/`place` 这种可选项走具名对象）。
+- **别名容忍**：`wi` / `wi_number` / `id`、`parent` / `parent_wi`、`seq` / `sequence_num`、`review` / `is_review_wi`、`desc` / `description`、`project` / `project_id`、`anchor` / `before_wi` / `after_wi` 都接受，归一化后再交给 store。
+- **WI 号两种写法**：`WI00423` 与 `423` 等价（字符串/整数都行）。
+- **未知参数报错并给用法**（不静默忽略），这样模型能自我纠正：`Error: unknown argument "sequence" for wbs.create (did you mean "seq"?). Usage: wbs {cmd:"help", args:{cmd:"create"}}`
+- `cmd` 缺失 / 空串 / `help` / `?` → 渲染 help。
 
-// WI_template_apply
-{"name":"WI_template_apply",
- "description":"Create a whole WBS tree from a YAML template. Returns the created WI numbers. Ask the user for missing required parameters instead of guessing.",
- "parameters":{"type":"object","properties":{
-   "template":{"type":"string","description":"Template id, e.g. \"web/feature\""},
-   "values":{"type":"object","description":"Parameter values keyed by declared param name",
-             "additionalProperties":{"type":"string"}},
-   "parent_wi":{"type":"integer","description":"Attach the created tree under this WI; omit for a top-level tree"},
-   "project_id":{"type":"string","description":"Project to own the created items (UI filter/grouping only)"}},
-  "required":["template"]}}
+#### 子命令与可见性
 
-// WI_create —— 手工结构（供没有模板或需要定制时使用）
-{"name":"WI_create",
- "description":"Create work items directly from a structure, without a template. Sibling order is given by sequence_num (auto 100,200,... when omitted); a node with children is non-executable and must not carry a role.",
- "parameters":{"type":"object","properties":{
-   "parent_wi":{"type":"integer"},
-   "project_id":{"type":"string"},
-   "items":{"type":"array","items":{
-     "type":"object","properties":{
-       "name":{"type":"string","description":"≤200 chars"},
-       "description":{"type":"string","description":"≤2000 chars"},
-       "role":{"type":"string","description":"builder/reviewer/user or any custom role; omit when this node has children"},
-       "sequence_num":{"type":"integer"},
-       "is_review_wi":{"type":"boolean"},
-       "children":{"type":"array","items":{"type":"object","description":"same shape, recursive (depth ≤ 6, ≤200 nodes total)"}}},
-     "required":["name"]}}},
-  "required":["items"]}}
-```
+| `cmd` | 作用 | 主会话 | WBS 会话 | 位置参数 |
+|---|---|:--:|:--:|---|
+| `help [cmd]` | 列出本会话可用子命令 / 看一个子命令的完整用法 | ✓ | ✓ | `[cmd]` |
+| `get` | 看一个 WI（子任务、可选 notes、可选深度） | ✓ | ✓ | `[wi]` |
+| `list` | 按父/名字/状态/角色/项目搜索 | ✓ | ✓ | `[parent]` |
+| `complete` | 关闭当前原子 WI（完成） | — | ✓ | `[wi, notes]` |
+| `review` | 关闭评审 WI（通过/驳回） | — | ✓ | `[wi, passed, notes]` |
+| `create` | 建树 / 往父里追加 / 插到指定位置（含 `dry_run`） | ✓ | — | `[items]` |
+| `update` | 改名/描述/角色/序号/换父（含 `dry_run`） | ✓ | — | `[wi]` |
+| `cancel` | 软取消（含未完成的子孙） | ✓ | — | `[wi, notes]` |
+| `template.list` | 列出 `~/.config/trilobite/wi_template/` 里的模板 | ✓ | — | `[]` |
+| `template.apply` | 按模板建树（含 `dry_run`） | ✓ | — | `[template]` |
 
-`WI_template_list` 返回（纯文本，便于模型读）：
+- WBS 会话**看不到** `create`/`update`/`cancel`/`template.*`：`help` 里不列，直接调用返回"不可用 + 列出它可用的命令"。
+- subagent 完全没有 `wbs`（权限层不广告）。
+- 子命令与 REST 端点共用同一批 store 方法（工具是给模型的粗入口，REST 是给 UI 的细入口）。
+
+#### `help` 渲染（模型的主要学习入口）
+
+`{cmd:"help"}`（等价于 `args` 为空 / `cmd:"?"`）在主会话返回：
 
 ```
-templates in ~/.config/trilobite/wi_template:
-  web/feature  功能开发流程
-    description: 从理解上下文到人工验收的标准链路
-    params: feature (required), repo_path (default: "src/")
-    tree:
-      {{feature}}                 (non-atomic)
-        100 understand context    reviewer
-        100 design                builder
-        200 design review         reviewer  [review]
-        300 coding                builder
-        400 code review           reviewer  [review]
-        500 final review          user      [review]
-  broken/thing   ⚠ invalid: params.feature used in item.name but not declared
+wbs — work-item operations (user session)
+  help [cmd]        this list, or one command's usage
+  get  [wi]         show one item with its tasks        args: wi, notes, depth
+  list [parent]     search items                        args: parent, name, status, role, project, limit
+  create [items]    create / append / insert items      args: parent, place, anchor, project, items, dry_run
+  update [wi]       rename / re-order / move an item    args: wi, name, desc, role, seq, move_to, place, dry_run
+  cancel [wi]       cancel an item and unfinished kids  args: wi, notes
+  template.list     list YAML templates under ~/.config/trilobite/wi_template
+  template.apply    create a tree from a template       args: template, values, parent, place, dry_run
+
+Item numbers: WI00123 or 123. Always find numbers with get/list — never guess.
+For one command's full arguments + example: {cmd:"help", args:{cmd:"<cmd>"}}   (or {cmd:"help all"})
 ```
 
-成功/失败返回约定：
-
-| 工具 | 情况 | 返回 |
-|---|---|---|
-| `WI_template_apply` | 成功 | `Created WI00430 ({{feature}} → content page) with 6 descendants: WI00431…WI00436. Scheduler will pick up WI00431 when enabled.` |
-| `WI_template_apply` | 缺必填参数 | `Error: missing parameter(s): feature. Available params: feature (required), repo_path (default "src/").` |
-| `WI_template_apply` | 模板不存在 / 有校验错误 | `Error: template "web/feature" not found. Available: …` / `Error: template "web/feature" is invalid: …` |
-| `WI_template_apply` / `WI_create` | 父 WI 不可挂（已成 WRK/CLS/CAN，或深度超限） | `Error: WI00412 is already being executed (WRK); cannot attach new tasks.` / `Error: depth limit 6 exceeded.` |
-| `WI_create` | 结构非法（有子节点又带 role、名字超长…） | `Error: node "design" has children, so it cannot have a role.` |
-| `WI_create` | 成功 | 同上格式的创建摘要（返回每一层 `WI` 号，便于模型后续引用） |
-| 关闭类 | `wi_number` ≠ 本会话当前 WI | `Error: WI00124 is not assigned to this session (current: WI00123).` |
-| 关闭类 | 已关闭（幂等重放） | `WI00123 is already closed as completed.` |
-| 关闭类 | 普通 WI 用 review 工具 / 反之 | `Error: WI00123 is a review item, use WI_review_complete.` / 反向同理 |
-| 任意 | 主会话调用关闭类 / WBS 会话调用创建类 | `Error: WI_complete is not available to this session.` |
-| 任意 | 服务未注入（CLI / subagent） | `Error: WI tools are only available in server sessions.` |
-
-创建类工具写库后即 `bump_version()`（前端 3s 内自动刷新），并把创建摘要写进 `wbs_events`（`type='create'`）。
-
-`WI_inspect` 返回结构（纯文本，便于模型读）：
+**`help <cmd>`：看单个子命令的用法。** 为了"输入相对自由"，下面这些写法全部等价（都能查到 `create` 的用法），解析顺序是：`args` 里的 `cmd`/`name`/`command`/`topic` 键 → `args` 位置数组的第一个元素 → `cmd` 字符串里的第二个词（`"help create"` / `"help.create"` / `"create help"`）：
 
 ```
-WI00412 content page  [WRK]  role: -  atomic: no
+{cmd:"help",   args:{cmd:"create"}}      ← 推荐写法（也是错误信息里给出的那一种）
+{cmd:"help",   args:{name:"create"}}
+{cmd:"help",   args:["create"]}          ← 位置数组
+{cmd:"help create"}   /  {cmd:"help.create"}  /  {cmd:"create help"}
+```
+
+`{cmd:"help", args:{cmd:"create"}}` 返回该子命令的完整说明 + 一个例子：
+
+```
+wbs.create — create work items under a parent
+available in: user session
+args:
+  parent    int    parent WI (omit → top-level tree)
+  place     str    "end" (default) | "before" | "after"
+  anchor    int    sibling WI used by place=before/after
+  project   str    project id (grouping only)
+  dry_run   bool   preview the sequence numbers, nothing is written
+  items     list   [{name, description?, role?, seq?, review?, children?}]  order = sequence order
+positional form:
+  {cmd:"create", args:[<items>]}
+notes:
+  · a node with children is not executable and must not carry role/review
+  · creating never starts a run — put a role="user" item first to gate the rest
+  · same role + same parent ⇒ same session, run in sequence order
+example:
+  {cmd:"create", args:{parent:1000, place:"end", dry_run:true, items:[
+     {name:"看一眼前三期计划", role:"user", review:true},
+     {name:"实现功能aaa", role:"builder"}]}}
+```
+
+`help` 的其它形态：
+
+| 写法 | 输出 |
+|---|---|
+| `{cmd:"help"}`／空 `args`／`{cmd:"?"}` / `{cmd:"help", args:{}}` | 本会话可用命令一览（上一段那种紧凑表，附"怎么查单个命令"的提示） |
+| `{cmd:"help", args:{cmd:"<cmd>"}}` | 该子命令的完整用法（`args` 表 + 位置参数形式 + `notes` + 可直接改用的 `example`） |
+| `{cmd:"help", args:{cmd:"all"}}` | 本会话所有命令的完整用法（一次看全，token 多，只在模型想通读时用） |
+| `help <本会话不可用的命令>`（如 WBS 会话查 `create`） | `Error: wbs.create is not available to a WBS session. This session has: help, get, list, complete, review.`（**不**返回该命令的用法，避免模型误以为可调） |
+| `help <不存在的命令>` | `Error: unknown command "remove". Available: help, get, list, create, update, cancel, template.list, template.apply.` |
+
+`help` 的实现是"一个 registry 条目一份用法文本"，所以新增子命令只要补一条 registry + 一段 help 文本，permission / 广告层 / 提示词都不用动。
+
+#### 返回约定
+
+结果都是**纯文本**（短、可读）；失败一律 `Error: …` 且尽量带上正确用法，便于模型自我纠正。
+
+| 情况 | 返回 |
+|---|---|
+| 未知子命令 | `Error: unknown command "remove". Available here: help, get, list, create, update, cancel, template.list, template.apply.` |
+| 子命令对本会话不可用 | `Error: wbs.create is not available to a WBS session. Available: help, get, list, complete, review.` |
+| 未知参数 | `Error: unknown argument "sequence" for wbs.create (did you mean "seq"?). Usage: wbs {cmd:"help", args:{cmd:"create"}}` |
+| 缺必需参数 | `Error: wbs.cancel needs "wi". Example: {cmd:"cancel", args:{wi:423, notes:"建错了"}}` |
+| `create` 成功 | `Created WI00430 … with 6 descendants: WI00431…WI00436 (sequence 600…900). Scheduler picks them up when their turn comes.` |
+| `create`/`update` 的 `dry_run` | `Dry run (nothing written): WI01000 tasks 100,200,300,400,500 → inserting 4 items at end: 600 看一眼前三期计划 (user, review), 700 实现功能aaa (builder), 800 实现功能bbb (builder), 900 实现功能ccc (builder). No renumbering needed.` |
+| 父 WI 是 `CAN` | `Error: WI00412 is cancelled; append to a live parent instead.` |
+| 父无子且 `WRK`（正被当原子任务执行） | `Error: WI00412 is being executed as an atomic task; adding tasks would turn it into a decomposed item mid-flight.` |
+| 父是 `CLS` 的**原子** WI | 同上（终态不可改造）；父是 `CLS` 的分解节点则允许，父状态自动重算（§2.1） |
+| `anchor` 不是该父的直接子 | `Error: WI00421 is not a direct task of WI00412.` |
+| 深度/节点数超限 | `Error: depth limit 6 exceeded.` / `Error: node limit 200 exceeded.` |
+| 结构非法 | `Error: node "design" has children, so it cannot have a role.` |
+| `update` 改 `WRK`/终态的 role/seq/父 | `Error: WI00412 is WRK; only description and notes can change now.` |
+| `update` 成功 | `Updated WI00423: sequence_num 300 → 350 (siblings renumbered).` |
+| `cancel` 成功 | `WI00423 and 2 unfinished descendants are cancelled.` |
+| `list` 无匹配 | `No work items match (parent=WI00100, name~"管理"). Try a broader query.` |
+| `template.apply` 缺必填参数 | `Error: missing parameter(s): feature. Available: feature (required), repo_path (default "src/").` |
+| `template.*` 模板不存在 / 非法 | `Error: template "web/feature" not found. Available: …` / `Error: template "web/feature" is invalid: …` |
+| `complete`/`review` 的 `wi` ≠ 本会话当前 WI | `Error: WI00124 is not assigned to this session (current: WI00123).` |
+| 已关闭（幂等重放） | `WI00123 is already closed as completed.` |
+| 普通 WI 用 `review`（或反之） | `Error: WI00123 is a review item, use wbs review.` / `Error: WI00123 is not a review item, use wbs complete.` |
+| 服务未注入（CLI / subagent） | `Error: wbs is only available in server sessions.` |
+
+写库成功的子命令都 `bump_version()`（前端 3s 内刷新）并写 `wbs_events`（`type='create'|'update'|'cancel'`）。
+
+`get` 的输出（纯文本，模型好读）：
+
+```
+WI00412 content page  [WRK]  role: -  atomic: no   next free sequence: 600
 children:
   100 WI00420 CLS reviewer  understand context
   100 WI00421 CLS builder   design
@@ -800,10 +858,12 @@ children:
   300 WI00423 WRK builder   coding
   400 WI00424 ASN reviewer (review)        code review
   500 WI00425 ASN user (review)            final review
-notes: (include_notes=true 时逐条追加)
+notes: (notes=true 时逐条追加)
 ```
 
-**终止语义**：`WI_complete` / `WI_review_complete` 成功返回的结果与其兄弟工具结果一并 `insert_result` 落盘、并发 `tool_result` 事件，但**不再发起下一次 LLM 请求**——run loop 在结果处理完后 `break`（等价于 `done`）。草稿要求"不将结果发送到 API，但正常保存结果以确保会话信息完整"即指此。会话转 `idle`，不封存（不是 subagent 的 `sealed`）。
+`list` 的输出：每行一个 WI（`WI / 名称 / 状态 / 角色 / 序号 / 父`），父查询时额外给 `last sequence_num` 与 `next free`。
+
+**终止语义**：`complete` / `review` 成功的结果与兄弟工具结果一并 `insert_result` 落盘、并发 `tool_result` 事件，但**不再发起下一次 LLM 请求**——Agent 看到子命令返回 `{"wi_closed": true}` 就在结果处理完后 `break`（等价于 `done`）。草稿要求"不将结果发送到 API，但正常保存结果以确保会话信息完整"即指此。会话转 `idle`，不封存（不是 subagent 的 `sealed`）。
 
 ### 六.6 run 结束的判定、nudge 与停滞
 
@@ -878,22 +938,27 @@ notes: (include_notes=true 时逐条追加)
 is_auto_session = (subagent_type is not None) or (wbs_role is not None)
 ```
 
-主会话（用户手工创建，`kind='main'`）恒为 `False`——用户自己的对话永远不进闸门，也不会被自动任务挤掉。WBS 自动会话当前没有 `task` 工具（§六.5），所以"WBS 会话派生的 subagent"今天不会出现；但计数口径按定义覆盖它，将来给 WBS 会话开放 `task` 时无需改闸门。
+主会话（用户手工创建，`kind='main'`）恒为 `False`——用户自己的对话永远不进闸门，也不会被自动任务挤掉。深度只有两层：WBS 会话（depth 0）可派 subagent（depth 1），subagent 没有 `task`，所以不会出现第三层。
 
 **实现（`src/trilobite/concurrency.py`）**：
 
 ```python
 class AutoSessionLimiter:
-    def __init__(self, limit: int):  self._sem = asyncio.Semaphore(limit); self.limit = limit; self.running = 0
+    def __init__(self, limit: int):  self._sem = asyncio.Semaphore(limit); self.limit = limit
+                                     self.running = 0   # 已持有配额的 run 数
+                                     self.waiting = 0   # 阻塞在 acquire() 上的 run 数
     def try_acquire(self) -> bool:   # 非阻塞（调度器用：没空位就下一 tick 再来）
     async def acquire(self) -> None: # 阻塞等待（一次 task 调用里的 subagent 排队）
     def release(self) -> None:       # 幂等保护：只释放自己持有的
+    def yield_slot(self) -> None:    # 父会话等子 agent 时先让出自己那份（防死锁）
 ```
 
 - server 与 CLI 各创建一个实例（`create_limiter(config)`），与 `timer_service` / `wbs_service` 一样**注入 Agent**（`Agent(..., limiter=...)`）。单进程内全局唯一，两个入口各自独立。
 - **每个自动会话的 run 在返回前持有一个配额**：`Agent.run()` 的 `finally` 里 `if self._auto_slot_held: release()`；`_run_as_subagent()` 在 `await self.run()` 之前 `await limiter.acquire()`（阻塞排队）。主会话的 run 不 acquire。
 - **WBS 调度器不阻塞**：`try_acquire()` 失败就 `break` 出本轮派发循环（WI 保持 `ASN`，下一 tick 再来），绝不在 tick 里 `await` 配额——否则 1s 心跳被卡死。派发成功时配额所有权移交给那个 run（`agent` 侧置 `_auto_slot_held=True` 后 `start()`）。
 - **一次 `task` 调用请求 N 个 subagent**（N > 剩余配额）：前几个立刻跑，其余在 `await acquire()` 上排队；父 agent 的 `asyncio.gather` 自然等全部完成，`<task_result>` 聚合顺序不变。前端把排队的 subagent 显示为 `queued`（`subagents` 事件里 `state: "queued"`，跑起来后 `subagent_state` 推 `running`）。
+- **父会话等待 subagent 时先让出自己的配额（防死锁）**：WBS 会话自己占一份配额，它派出的 subagent 还要额外配额；若所有配额都被"正在等子 agent 的父会话"占着，就会互相等死。所以 `_run_subagents()` 在 `gather` 前 `limiter.yield_slot()`（归还自己那份、清 `_auto_slot_held`），子 agent 全部结束后再 `await limiter.acquire()` 取回（排队）。这样配额永远被"真正在跑 LLM/工具"的 run 持有，等待者不占配额，进度必然前进。
+- **调度器给等待者让路**：`run_once()` 在 `limiter.waiting > 0` 时不派发新 WI，避免新派发的任务抢走刚释放的配额、把等恢复的父会话（以及它的 subagent）饿死。
 - **用户手动给空闲 WBS 会话发消息**（会话空闲时插话会起一个 run）与**调度器的 nudge** 起的 run 也算自动会话 → 同样 `acquire()`（可能排在 subagent 后面），避免绕过闸门。
 - **配额泄漏防护**：`release()` 前清 `_auto_slot_held`；`Agent.cancel()/stop()/interrupt()` 都走 `run()` 的 `finally`，所以中断也归还；服务关闭时 `scheduler.shutdown()` 等所有 run 结束（`agent.stop()`）后再退出，避免退出时统计错乱。
 - **可观测**：`limiter.running` / `limit` / 排队数暴露到 `GET /api/wbs/state` 与 SSE 的 `init` snapshot，UI 直接读、不额外发请求，顶栏显示 `自动会话 2/4`。
@@ -951,14 +1016,19 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
   - 基本字段：角色、序号、项目、创建/开始/完成时间、迭代次数、来源 WI（可点）、尝试次数、`last_error`（若有）。
   - 描述（多行文本；`ASN` 状态可编辑，`WRK` 后只读并提示"任务执行中不可改描述"）。
   - 动作区（按状态渲染）：`user` 待办动作、`重试`（清 `attention`/`state='stopped'` → `ASN`）、`强制完成`/`强制取消`（需二次确认 + notes）。
-  - **子任务表**（非原子 WI）：`序号/角色/WI/名称/状态/会话`，可点跳转，可在此直接 `[+ 子任务]`。
+  - **子任务表**（非原子 WI）：`序号/角色/WI/名称/状态/会话`，可点跳转；行尾 hover 有 `[↑↓ 调序]`（`ASN` 才可用，触发按组重排）与 `[移动到…]`（换父）；表尾 `[+ 子任务]` 直接以该 WI 为父打开创建对话框（默认插到末尾）。
   - **Notes 时间线**：作者（`you` / 会话角色 / `scheduler`）+ 时间 + 文本，新在下；用户可追加"评论"（写 note，不改变 WI 状态，供角色会话下次注入时读到）。
   - **迭代历史**：若 `iteration > 0`，链式列出 `WI00xxx → WI00xxx-iter 1 → …`。
 - **创建 WI 对话框**（`[+ WorkItem]`），三个来源 Tab：`空白` / `批量` / `从模板`：
   - **空白**：`父 WI`（树选择器 + 搜索；空 = 顶层）、`名称`（≤200）、`描述`（≤2000，右下角计数）、`角色`（自由文本 + 常用值快捷选择 `builder`/`reviewer`/`user`；父已有子任务时以占位提示"该父下已有角色：builder, reviewer"）、`序号`（默认 = 当前兄弟最大序号 + 100）、`评审 WI`（checkbox，仅在有角色时可用）、`项目`（默认继承父/当前项目下拉）。
   - **批量**：多行输入（每行 `名称 | 角色 | 是否 review`），一次性创建同一父下的多个兄弟，序号自动 +100 递增（这是 WBS 的真实用法——一次列出十来个任务）。
   - **从模板**：左侧模板下拉（`GET /api/wbs/templates`，按 id 分组显示 `name`；无效模板标红并在下方列出 `errors` 只读提示），选中后右侧渲染参数表单（`params` 顺序：必填项标 `*`、`default` 预填、`description` 作 helper 文本），底部**结构预览**（缩进树：序号/名称/角色/`[review]`，占位符已替换成当前输入值），以及 `父 WI` / `项目` 选择。必填未填时按钮禁用并提示缺哪个参数。
-  - 冲突提示：当父 WI 已有子任务而它自己是 `WRK/CLS/CAN` 时禁止添加（"非原子 WI 不可执行，且已开始执行的任务不可改造"）；父为 `ASN` 则允许，并提示"添加后该 WI 变为非原子，角色与评审标记将被清除"。
+  - **插入位置**（三个 Tab 共有，紧挨 `父 WI` 下方）：`末尾`（缺省）/ `在 … 之前` / `在 … 之后`（后两者用一个"兄弟 WI"选择器，只列该父的直接子）；下面实时显示"本次将使用的序号：600, 700, 800, 900"以及"将重排兄弟（如果缝不够）"的提示。
+  - 冲突提示（按 §2.1 规则渲染，不写死一句话）：
+    - 父是 `CAN` → 禁止（"已取消的 WI 不接受追加"）；
+    - 父无子且 `WRK`（正被当原子任务执行）→ 禁止（"正在执行，改成分解节点会让归属说不清"）；
+    - 父是 `CLS` 的**原子** WI → 禁止（终态不可改造）；父是 `CLS` 的**分解节点** → 允许，并提示"追加后该父将重新打开（状态回到 ASN/WRK）"；
+    - 父无子且 `ASN` → 允许，提示"添加后该 WI 变为非原子，角色与评审标记将被清除"。
   - 成功后关闭对话框、刷新列表，并高亮/滚动到新建的根 WI（模板创建的一次会插入多个 WI，高亮根节点并在待办里显示"新增 N 个 WI"）。
 - **模板提示条**：模板目录里存在无效模板时，`[+ WorkItem]` 按钮上带一个小琥珀点，对话框"从模板"Tab 里给出修复提示（"修改 `~/.config/trilobite/wi_template/<id>.yaml`，保存后自动重载"）。
 - **评审操作**：
@@ -985,12 +1055,13 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | `GET` | `/items` | 列表 + 过滤：`name`（包含，不区分大小写）、`status`（可多次）、`is_atomic`、`project_id`、`role`、`parent_wi`（缺省不限）、`limit`/`offset` |
 | `GET` | `/tree?project_id=&root_wi=` | 嵌套树（`children` 递归，深度上限 10） |
 | `GET` | `/items/{wi}` | 详情：字段 + `children` + `role_sessions` + `notes` + `lineage` |
-| `POST` | `/items` | 创建：`{parent_wi?, name, description?, role?, sequence_num?, is_review_wi?, project_id?}` |
-| `POST` | `/items/{wi}/children` | 批量创建：`{items: [{name, description?, role, is_review_wi?}]}`（序号自动递增） |
-| `POST` | `/items/tree` | 嵌套创建（`WI_create` 工具与"从模板"共用同一 store 方法）：`{parent_wi?, project_id?, items: [<节点，可带 children，深度≤6>]}` → `{created: [WbsItem 摘要…]}` |
+| `POST` | `/items` | 创建：`{parent_wi?, name, description?, role?, sequence_num?, is_review_wi?, project_id?, place?, before_wi?, after_wi?, dry_run?}`（`place` 语义见 §2.7） |
+| `POST` | `/items/{wi}/children` | 批量创建：`{items: [{name, description?, role, is_review_wi?}], place?, before_wi?, after_wi?, dry_run?}`（序号按 `place` 计算） |
+| `POST` | `/items/tree` | 嵌套创建（`wbs create`、"从模板"、UI 共用同一 store 方法）：`{parent_wi?, project_id?, place?, before_wi?, after_wi?, dry_run?, items: [<节点，可带 children，深度≤6>]}` → `{created: [WbsItem 摘要…], renumbered: bool}`；`dry_run=true` 时返回 `{planned: [...]}` 不写库 |
 | `GET` | `/templates` | 模板列表：`[{id, name, description, params:[{name, required, default, description}], tree_preview, errors: []}]`（`errors` 非空的模板由 UI 标红；每次请求重新扫盘） |
-| `POST` | `/templates/{id}/apply` | 实例化：`{values: {…}, parent_wi?, project_id?}` → `{created: [WbsItem…], root_wi}`；缺参/模板非法返回 400 + `detail` 列出缺失项 |
-| `PATCH` | `/items/{wi}` | 更新 `name` / `description` / `role`（仅 `ASN` 原子 WI）/ `sequence_num`（仅 `ASN`）/ `project_id` |
+| `POST` | `/templates/{id}/apply` | 实例化：`{values: {…}, parent_wi?, project_id?, place?, before_wi?, after_wi?, dry_run?}` → `{created: [WbsItem…], root_wi}`；缺参/模板非法返回 400 + `detail` 列出缺失项 |
+| `PATCH` | `/items/{wi}` | 更新 `name` / `description` / `role`（仅 `ASN` 原子 WI）/ `sequence_num`（仅 `ASN`，触发按组重排）/ `project_id` |
+| `POST` | `/items/{wi}/move` | 移动：`{parent_wi, place?, before_wi?, after_wi?, dry_run?}`（仅 `ASN` 子树；换父后按 §2.7 计算序号） |
 | `POST` | `/items/{wi}/close` | 人工完成：`{notes?}` |
 | `POST` | `/items/{wi}/cancel` | 取消（级联未终态子孙）：`{notes?}` |
 | `POST` | `/items/{wi}/review` | 人工评审：`{passed, notes}` |
@@ -1074,6 +1145,9 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | 全局并发上限 `max_auto_sessions`（默认 4）触及 | 调度器本轮不派发（WI 保持 `ASN`，下一 tick 重试），UI 顶栏显示 `自动会话 4/4` 且待办里标"因并发上限排队" |
 | `task` 一次请求的 subagent 数超过剩余配额 | 前几个立刻跑，其余排在 `acquire()` 上（`queued` 状态），随配额释放依次启动 |
 | 手工会话很多、同时又在跑自动会话 | 手工会话不计入配额、永不被阻塞；配额只约束 subagent 与 WBS 会话 |
+| WBS 会话派 subagent（配额被自己占满） | 父会话 `gather` 前 `yield_slot()` 让出自己那份，子 agent 依次拿配额；全部结束后父再取回，因此不会互等死锁 |
+| 有 run 在排队等配额 | `run_once` 本轮不派发新 WI（给等待者让路），避免新任务抢走刚释放的配额导致父会话饿死 |
+| WBS 会话的 subagent 想再派 subagent | 不可能：subagent 没有 `task`（depth 校验），只有两层 |
 | 配额在派发与 run 之间泄漏（异常/中断/停止） | `run()` 的 `finally` 统一归还；`run_once` 在派发抛异常时自己归还；`release()` 前清持有标记，重复释放无效 |
 | 运行中改 `max_auto_sessions` | 不热生效（启动时读取）；重启后按新值，进行中的 run 不受影响 |
 | 磁盘满 / 库写入失败 | 事务回滚 → 暂停调度 + 顶部横幅；恢复后用户手动开启调度 |
@@ -1088,30 +1162,99 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | 模板实例化中途失败（深度/节点数/父 WI 已 WRK） | 整个 `create_tree` 在一个事务里，全建或全不建，库里不会留半棵树 |
 | 模板文件被删除/改名 | 已创建的 WI 不受影响；下次列举不再出现该 id（`apply` 用旧 id 返回 404 并列出可用 id） |
 | 手工会话被要求建 WI 但缺参数 | 工具返回缺失清单，`WBS_TOOLS_PROMPT` 要求模型先问用户再重试，不许猜 |
+| 向**已 `CLS` 的分解节点**追加任务 | 允许：父按 §2.1 重新推导（`complete_time` 清空、回 `ASN`/`WRK`），写"追加 N 个任务，分解节点重新打开"的 note；子 WI 的完成历史不动 |
+| 向 `CAN` 的父追加 | 拒绝（取消是明确决定），提示新建父 WI |
+| 向"无子且 `WRK`"的父追加（它正被当原子任务执行） | 拒绝（会中途把它变成分解节点，归属说不清）；等它关闭或先取消该任务 |
+| 插入位置缝隙不足（相邻序号差 ≤ 1） | 同一事务里按组重排父的任务列表（从 100 起步长 100，同序号组保持并列），返回 `renumbered: true`，UI 提示"已重排本层序号" |
+| 重排时父下存在 `WRK`/终态兄弟 | 允许：重排只改 `sequence_num`，不改状态与历史；判定只看"序号更小的组是否全终态"，已发生事实不受影响 |
+| agent 重复创建（重试导致两份） | 写操作返回已创建的 `WI` 号；建议先 `dry_run`；发现重复用 `wbs cancel` 软取消（保留历史），不让 agent 真删 |
+| agent 想改正在跑/已关闭的 WI 结构 | `wbs update` 只允许改 `ASN` 的 `role`/`seq`/父；`WRK`/终态只能改描述与追加 note |
+| 模型记不清子命令/参数 | `wbs {cmd:"help"}`（本会话可用命令一览）或 `{cmd:"help", args:{cmd:"create"}}`（单命令完整用法+例子，也接受 `args:["create"]` / `"help create"` 等写法）；系统提示词要求"不确定就查 help" |
+| 模型写错子命令/参数名 | 返回 `Error: unknown command/argument …` + 可用清单/正确用法（不静默忽略），模型据此自我纠正，不消耗调度机会 |
+| 模型用了当前会话没有的子命令（WBS 会话调 `create`） | 返回 `not available to a WBS session` + 该会话可用命令清单 |
+| 模型一次 `wbs` 调用想干多件事 | 一次调用只执行一个子命令；多步就多次调用（写入工具均为单事务，重复调用不会半途） |
 
-## 十一、实施计划
+## 十一、典型用例走查
+
+### 11.1 追加任务 + 人工闸口（要覆盖的目标用例）
+
+用户对主会话说：
+
+```
+创建这么几个WI：
+1. 实现功能aaa
+2. 实现功能bbb
+3. 实现功能ccc
+
+这几个WI都插入到项目管理WIxxxx的最后，不要自动启动（放一个我的人工review WI在前面，我先看一眼）。
+```
+
+走查（设"项目管理" = `WI01000`，现有 5 个任务，最后 `sequence_num = 500`，调度器当前**已开启**）：
+
+1. **定位父 WI**：`wbs {cmd:"list", args:{name:"项目管理"}}`，或直接用用户给的号 `wbs {cmd:"get", args:{wi:1000}}`。返回里带 `last sequence_num: 500 / next free: 600`（§六.5），模型不用自己算。
+2. **预览**：`wbs {cmd:"create", args:{parent:1000, place:"end", dry_run:true, items:[{name:"看一眼前三期计划", role:"user", review:true}, {name:"实现功能aaa", role:"builder"}, {name:"实现功能bbb", role:"builder"}, {name:"实现功能ccc", role:"builder"}]}}`
+   → `Dry run: inserting 4 items at end of WI01000 → 600 看一眼前三期计划 (user, review), 700 实现功能aaa (builder), 800 实现功能bbb (builder), 900 实现功能ccc (builder). No renumbering needed.`
+   把这段念给用户确认（用户可以顺手改措辞/顺序）。
+3. **真写**（去掉 `dry_run`）：一个事务建 4 个 WI，返回 `WI01006…WI01009`（全部 `ASN`）。父 `WI01000` 若此前已 `CLS`（子任务全完成）→ 按 §2.1 自动重开为 `ASN`；若还在跑则保持 `WRK`。
+4. **不自动启动**：创建从不触发 run；且 `WI01006`（`user`）= 700/800/900 的前置组 → 无论调度器开没开，三个 feature 都不会先跑。若 `WI01000` 里 600 之前的组还有没跑完的，它们照常跑完才会轮到 600——这正是"插到末尾"。
+5. **用户看一眼**：WBS 视图待办出现 `WI01006 看一眼前三期计划 [通过][驳回]`；700/800/900 显示"等待人工闸口"。
+6. **放行**：点【通过】→ `WI01006` `CLS` → 下一 tick 派发 `WI01007`（builder 会话，owner=`WI01000` 的那个 builder，可能复用它之前跑过任务的上下文）→ 关闭后依次 800、900。
+7. **事后纠错**：顺序不对 → `wbs {cmd:"update", args:{wi:800, seq:…}}` 或 UI 子任务表行尾 `↑↓`；任务写错 → `wbs {cmd:"update"}` 改名/改描述，或 `wbs {cmd:"cancel"}` 软取消。
+
+需求 → 机制对照：
+
+| 用户要什么 | 由什么满足 |
+|---|---|
+| 找到既有父 WI（可能只记得名字） | `wbs list`（按名字）/ `wbs get`（按号）；UI 过滤器同样可用 |
+| 追加到任务列表**最后** | `place:"end"`：`max(兄弟序号) + 100` 起 |
+| 三个 feature 的**先后**就是 1→2→3 | `items` 顺序即序号顺序（600/700/800/900） |
+| **不要自动启动** | 创建不触发 run；新增段前面放一个 `role:"user"` 的闸口 WI（`review` 可选：带它 = 通过/驳回；不带它 = 完成/取消） |
+| 我先**看一眼** | 闸口 WI 进"待办"→【通过】放行、【驳回】触发迭代（§2.4） |
+| 插入**任意位置** | `place:"before"/"after"` + `anchor` + 缝隙不够时按组自动重排 |
+| 改既有 WI | `wbs update`（名字/描述/角色/序号/换父，`ASN` 才可动结构） |
+| 建错了 | `wbs cancel`（软取消、保留历史）；真删除只在 UI |
+
+注意两个语义后果（写进提示词，避免模型误判）：
+
+- 三个 feature 同 `role`、同 owner ⇒ **落在同一个 builder 会话**里串行执行（上下文连续）。想要互相隔离，就让每个 feature 成为一个子 WI（各自 owner，各自的 builder 会话）。
+- 闸口用 `review: true` 时，"驳回"会触发**迭代复制**（复制闸口自身 + 顺延后续序号）；只想当纯开关就用不带 `review` 的 `user` WI（动作是【完成】）。
+
+### 11.2 其它典型用例（速查）
+
+| 用例 | 步骤要点 |
+|---|---|
+| 一套标准流程建整棵树 | `wbs {cmd:"template.list"}` → 缺参问用户 → `wbs {cmd:"template.apply", args:{template, values}}`；先 `dry_run` 给用户看 |
+| 在 300 与 400 之间插一个评审 | `wbs {cmd:"create", args:{parent:P, place:"before", anchor:四号WI, items:[{name:"中间评审", role:"reviewer", review:true}]}}`；缝不够自动重排 |
+| 把某任务挪到另一个父下 | `wbs {cmd:"update", args:{wi:X, move_to:Y, place:"end"}}`（仅 `ASN` 子树） |
+| 忘了某子命令怎么用 | `wbs {cmd:"help"}` / `wbs {cmd:"help", args:{cmd:"create"}}` |
+| 临时全停 | WBS 顶栏调度开关（`scheduler_enabled=0`）：不打断在跑的 run，只是不再派发 |
+| 单个 WI 卡住 | 待办【重试】（清 `attention` 回 `ASN`）/【取消】 |
+
+## 十二、实施计划
 
 分四步落地，每步可独立验证（不要一次全推）：
 
 **M1：库与领域层（无 UI、无调度）**
 
 - `wbs_db.py`（PRAGMA/迁移/自检/备份/恢复阶梯/事务上下文）+ `jsonio.write_json_atomic` 替换。
-- `wbs_store.py`：建/改/删 WI、`create_tree`（嵌套 spec → 整树单事务、序号自动编号）、`close/cancel/review`（含迭代复制）、`inspect`、`ready_items`、`todo`、filters、版本号。
+- `wbs_store.py`：建/改/删 WI、`create_tree(specs, parent_wi, place, project_id, dry_run)`（嵌套 spec → 整树单事务、序号计算 / 按组重排 / 干跑预览）、`update_item`（改名/描述/角色/序号/换父，按 §2.7 校验）、`cancel_item`、`close/cancel/review`（含迭代复制）、`inspect`、`list_items`、`ready_items`、`todo`、filters、版本号。
 - `wi_templates.py`：目录发现 + YAML 解析 + 校验 + `{{ param }}` 渲染 + `instantiate()`；空目录写 `example.yaml`。
-- 单测：迭代复制（草稿例子逐条断言）、序号自动编号与显式序号混排、顺序/并行就绪判定、终态不可回退、不变量 §3.4、模板（合法/非法/缺参/替换后超长/深度与节点数上限/单趟替换）、断电模拟（`kill -9` 循环写 + 重启 `quick_check` 全 ok、备份轮转、损坏注入后恢复）。
+- 单测：迭代复制（草稿例子逐条断言）、序号计算（`end` 追加、`before_wi`/`after_wi` 开缝、缝隙不足触发按组重排且并行组不拆散）、显式序号混排、`dry_run` 不写库、向 CLS 分解节点追加后父状态重开、向 CAN/无子 WRK 父追加被拒、顺序/并行就绪判定、终态不可回退（原子 WI）、不变量 §3.4、模板（合法/非法/缺参/替换后超长/深度与节点数上限/单趟替换）、断电模拟（`kill -9` 循环写 + 重启 `quick_check` 全 ok、备份轮转、损坏注入后恢复）。
 
 **M2：会话与调度器（无 UI）**
 
-- `wbs_session`（auto session 创建/恢复）、`WbsAgentPermission` + `PrimaryPermission.extra_tool_defs`、`extra_tool_defs` 通用机制、WBS 提示词（含 `WBS_TOOLS_PROMPT`）、六个虚拟工具定义 + Agent 分支 + `wi_closed` 终止语义。
+- `wbs_tools.py`（**唯一** `WBS_TOOL_DEF` + 子命令 registry + `help` 渲染 + 参数别名归一化 + 每命令的用法文本），`wbs_session`（auto session 创建/恢复）、`WbsAgentPermission`/`PrimaryPermission.extra_tool_defs = (WBS_TOOL_DEF,)`、`extra_tool_defs` 通用机制、WBS 提示词（含刻意精简的 `WBS_TOOLS_PROMPT`）、Agent 的**单一路由分支**（`tool_name == "wbs"` → `wbs_tools.dispatch(cmd, args, agent=self)`）+ `wi_closed` 终止语义。
 - `WorkItemScheduler`：tick、dispatch、reconcile、nudge/stall、暂停开关、全局配额（`try_acquire` 不阻塞）。
 - `concurrency.py` 的 `AutoSessionLimiter` 可以**先单独落地**（它只涉及 subagent + 一个配置项），先跑通"一次 `task` 请求 6 个 subagent、上限 4 时排队"再叠 WBS。
-- 集成测试（假 LLM 客户端）：串行推进、同序号异角色并行、`user` 闸口阻塞、评审驳回生成迭代并继续跑到完、漏调关闭工具触发 nudge→stall→重试；主会话用 `WI_template_list`→`WI_template_apply` 建树后调度器能接着跑；WBS 会话拿不到创建类工具、主会话拿不到关闭类工具（广告集断言）。
+- 集成测试（假 LLM 客户端）：串行推进、同序号异角色并行、`user` 闸口阻塞、评审驳回生成迭代并继续跑到完、漏调关闭工具触发 nudge→stall→重试；主会话 `wbs template.list → template.apply` 建树后调度器能接着跑；**§11.1 用例端到端复现**（`wbs list` 找父 → `create` + `dry_run` 预览 → 真写 → 闸口阻塞 → 通过后依次跑完）；WBS 会话只读不可写、主会话不可关闭、两边都能用 `task`、subagent 两边都用不了（广告集断言）。
+- `wbs` 工具单测：`help` 按会话种类过滤（WBS 会话只列 5 个命令）；**`help <cmd>` 的 5 种等价写法都解析到同一子命令**；`help all` 输出本会话全部用法；`help <不可用命令>` 只报错不给用法；未知子命令/未知参数/缺参数都返回带 `usage` 的错误；`args` 对象与位置数组两条路径等价；别名与 `"WI00423"`/`423` 两种写法等价；每个 registry 的 `cmd` 都有一份 help 文本（测试守卫：新增子命令忘了写 help 会失败）。
+- 并发测试：上限 4 时 6 个 subagent 排队；**2 个 WBS 会话各派 2 个 subagent 不死锁**（父让出配额路径）；`limiter.waiting > 0` 时调度器不派发；中断/停止后配额正常归还（连续多轮不漂移）。
 
 **M3：REST + 前端**
 
 - `server.py` 路由（含 `/templates`、`/items/tree`）+ startup/shutdown 装配 + `/interrupt` 的 WBS 分支 + 删除会话的 409。
 - `WbsView` 全套组件（含 `WbsTemplateForm`）、store/api/types、sidebar 入口与徽章、`App.vue` 三态视图。
-- 手动走查：手写创建树 → 从模板创建（改 YAML 热加载、缺参报错、非法模板标红）→ 开调度 → 停在 user 闸口 → 通过/驳回 → 迭代 → 取消/重试 → 暂停/恢复 → 断电重启（`kill -9` 后重启 server，确认状态与备份正常）。
+- 手动走查：手写创建树 → 从模板创建（改 YAML 热加载、缺参报错、非法模板标红）→ **§11.1 用例**（往在跑的父 WI 末尾追加 3 个功能 + 1 个人工闸口，闸口没通过前不启动）→ 插入到中间（缝隙不足触发重排的提示）→ 子任务表 `↑↓` 调序/移动到别的父 → 开调度 → 停在 user 闸口 → 通过/驳回 → 迭代 → 取消/重试 → 暂停/恢复 → 断电重启（`kill -9` 后重启 server，确认状态与备份正常）。
 
 **M4：文档与收尾**
 
@@ -1119,7 +1262,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 - `pyproject.toml` 第三位版本号 +1（相对最新 master）。
 - 清理 `doc/draft_wbs.md`（实现完成后草稿删除，其内容由 `doc/product/wbs.md` 承载）。
 
-## 十二、与草稿（`doc/draft_wbs.md`）的差异
+## 十三、与草稿（`doc/draft_wbs.md`）的差异
 
 | 草稿 | 本设计 | 原因 |
 |---|---|---|
@@ -1132,5 +1275,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | 待办面板未定义内容 | 定义为四段（需你处理/进行中/等待闸口/排队中 + issues） | 交互要可实施 |
 | 「其他必要信息（TODO，需要设计）」 | §六.3 给出提示词骨架，§六.4 给出注入模板 | 补全草稿留白 |
 | 未提持久化 | 单 SQLite 库 + WAL + FULL + 自检/备份/恢复阶梯 + JSON 原子写 | 抗断电是本设计的硬要求 |
-| 未提 WI 模板 | `~/.config/trilobite/wi_template/` 的 YAML 模板 + 参数占位符 + 六个虚拟工具（主会话可建、WBS 会话只可关） | 让"常用分解"可复用，也让人与 agent 一起按流程建树 |
+| 未提 WI 模板 | `~/.config/trilobite/wi_template/` 的 YAML 模板 + 参数占位符 + `wbs template.*` 子命令（主会话可建、WBS 会话只可关） | 让"常用分解"可复用，也让人与 agent 一起按流程建树 |
+| 未提"往既有父 WI 追加任务" | 查询/修改/取消类子命令（`wbs list`、`wbs update`、`wbs cancel`）+ 插入位置语义（`place=end/before/after` + `anchor`、缝隙不足按组重排、`dry_run` 预览）+ 向 CLS 分解节点追加会自动重开父 WI | 真实用法是"往在跑的项目父 WI 里继续加任务"，只建新树不够用（见 §十一 用例） |
+| 每个 WI 操作一个工具（9 个） | 合成**一个** `wbs` 工具：`{cmd, args}` + 子命令 `help` 自描述，子命令可见范围按会话种类过滤 | 9 份 schema 常驻上下文既贵又让模型挑错名字；一个入口 + 按需 help 更省也更准 |
 | 未提并发上限 | 全局配置项 `max_auto_sessions`（默认 4），只约束自动创建的会话（subagent / WBS 会话），手工会话不受限；调度器非阻塞预留配额 | 自动会话会被程序批量拉起，必须有闸门防止一次性打爆上游 |
