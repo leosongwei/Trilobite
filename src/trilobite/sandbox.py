@@ -74,7 +74,8 @@ _DROP_ENV = frozenset(
 #: Fallback PATH when everything the server inherited came from a venv.
 _DEFAULT_PATH = ("/usr/local/bin", "/usr/bin", "/bin")
 
-_WORKER = Path(__file__).with_name("file_ops.py")
+#: The worker script, run by the system interpreter inside the sandbox.
+_WORKER = Path(file_ops.__file__)
 
 _WORKER_TIMEOUT_SECONDS = 120
 
@@ -213,19 +214,15 @@ class FileSandbox:
     def run(self, op: str, args: dict) -> dict:
         """Execute the ``file_ops`` operation *op* with *args*."""
         if not self.enabled:
-            try:
-                return getattr(file_ops, op)(**args)
-            except Exception as e:
-                return {"ok": False, "error": f"Error: {type(e).__name__}: {e}"}
+            return file_ops.run_op(op, args)
         return self._run_sandboxed(op, args)
 
     def _run_sandboxed(self, op: str, args: dict) -> dict:
         python = system_python()
         if python is None:
-            return {
-                "ok": False,
-                "error": "Error: no system python3 found for the sandboxed file worker",
-            }
+            return file_ops.failure(
+                "Error: no system python3 found for the sandboxed file worker"
+            )
         if self._tmp_bind is not None:
             # Same layout as the bash sandbox: the session scratch is bound
             # onto /tmp, so paths the model writes as /tmp/... name the
@@ -243,27 +240,25 @@ class FileSandbox:
         try:
             proc = subprocess.run(
                 argv,
-                input=json.dumps({"op": op, "args": args}),
+                input=json.dumps(file_ops.request(op, args)),
                 capture_output=True,
                 text=True,
                 env=clean_env(),
                 timeout=_WORKER_TIMEOUT_SECONDS,
             )
         except (FileNotFoundError, OSError) as e:
-            return {"ok": False, "error": f"Error: sandboxed file worker failed to start: {e}"}
+            return file_ops.failure(
+                f"Error: sandboxed file worker failed to start: {e}"
+            )
         except subprocess.TimeoutExpired:
-            return {
-                "ok": False,
-                "error": (
-                    f"Error: sandboxed file worker timed out after "
-                    f"{_WORKER_TIMEOUT_SECONDS}s"
-                ),
-            }
+            return file_ops.failure(
+                f"Error: sandboxed file worker timed out after "
+                f"{_WORKER_TIMEOUT_SECONDS}s"
+            )
         try:
             return json.loads(proc.stdout)
         except json.JSONDecodeError:
             detail = (proc.stderr or proc.stdout).strip()[:500]
-            return {
-                "ok": False,
-                "error": f"Error: sandboxed file worker returned no result: {detail}",
-            }
+            return file_ops.failure(
+                f"Error: sandboxed file worker returned no result: {detail}"
+            )

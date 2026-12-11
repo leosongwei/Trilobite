@@ -61,7 +61,8 @@ NOISE_DIRS = frozenset(
 _CONTEXT_LINES = 6
 
 
-def _error(message: str) -> dict:
+def failure(message: str) -> dict:
+    """The only error shape the worker protocol carries."""
     return {"ok": False, "error": message}
 
 
@@ -184,16 +185,16 @@ def read_file(
 ) -> dict:
     filepath = Path(path)
     if not filepath.exists():
-        return _error(f"Error: File not found: {name}")
+        return failure(f"Error: File not found: {name}")
     if filepath.is_dir():
-        return _error(f"Error: {name} is a directory")
+        return failure(f"Error: {name} is a directory")
 
     mime, _ = mimetypes.guess_type(str(filepath))
     if not text_only and mime and mime.startswith("image/"):
         try:
             data = filepath.read_bytes()
         except Exception as e:
-            return _error(f"Error reading image: {e}")
+            return failure(f"Error reading image: {e}")
         return {
             "ok": True,
             "kind": "image",
@@ -206,7 +207,7 @@ def read_file(
     try:
         content = filepath.read_text(encoding="utf-8", errors="replace")
     except Exception as e:
-        return _error(f"Error reading file: {e}")
+        return failure(f"Error reading file: {e}")
 
     lines = content.splitlines()
     sliced = lines[start_line : start_line + limit_lines]
@@ -234,9 +235,9 @@ def write_file(
 ) -> dict:
     filepath = Path(path)
     if filepath.exists() and filepath.is_dir():
-        return _error(f"Error: {name} is a directory")
+        return failure(f"Error: {name} is a directory")
     if mode not in ("overwrite", "append"):
-        return _error(f"Error: invalid mode '{mode}' - use 'overwrite' or 'append'.")
+        return failure(f"Error: invalid mode '{mode}' - use 'overwrite' or 'append'.")
 
     filepath.parent.mkdir(parents=True, exist_ok=True)
 
@@ -265,20 +266,20 @@ def edit_file(
 ) -> dict:
     filepath = Path(path)
     if not filepath.exists():
-        return _error(f"Error: File not found: {name} (use the write tool to create it)")
+        return failure(f"Error: File not found: {name} (use the write tool to create it)")
     if filepath.is_dir():
-        return _error(f"Error: {name} is a directory")
+        return failure(f"Error: {name} is a directory")
     if old_string == "":
-        return _error(
+        return failure(
             "Error: old_string must not be empty. Use the write tool to create or overwrite a file."
         )
     if old_string == new_string:
-        return _error("Error: old_string and new_string are identical - nothing to change.")
+        return failure("Error: old_string and new_string are identical - nothing to change.")
 
     try:
         raw = filepath.read_text(encoding="utf-8", errors="replace")
     except Exception as e:
-        return _error(f"Error reading file: {e}")
+        return failure(f"Error reading file: {e}")
 
     # Match on the LF view of a CRLF file so old_string copied from read
     # output (always LF) still lines up; the result is converted back.
@@ -289,13 +290,13 @@ def edit_file(
 
     count = content.count(old_view)
     if count == 0:
-        return _error(
+        return failure(
             f"Error: old_string not found in {name}. "
             "Make sure it matches the file content exactly, including "
             "whitespace and indentation."
         )
     if count > 1 and not replace_all:
-        return _error(
+        return failure(
             f"Error: old_string found {count} times in {name} - it must "
             "be unique. Add more surrounding context to old_string, or set "
             "replace_all=true to replace every occurrence."
@@ -407,9 +408,9 @@ def glob_files(
 ) -> dict:
     root = Path(path)
     if not root.exists():
-        return _error(f"Error: Directory not found: {name}")
+        return failure(f"Error: Directory not found: {name}")
     if not root.is_dir():
-        return _error(f"Error: {name} is not a directory")
+        return failure(f"Error: {name} is not a directory")
 
     try:
         candidates = sorted(
@@ -418,7 +419,7 @@ def glob_files(
             reverse=True,
         )
     except Exception as e:
-        return _error(f"Error: Invalid pattern: {e}")
+        return failure(f"Error: Invalid pattern: {e}")
 
     # ``Path.glob`` walks the whole tree, including gitignored files; keep
     # only those ``discover_files`` (which honours .gitignore) also sees.
@@ -473,13 +474,13 @@ def grep_files(
 ) -> dict:
     root = Path(path)
     if not root.exists():
-        return _error(f"Error: Path not found: {name}")
+        return failure(f"Error: Path not found: {name}")
 
     flags = re.IGNORECASE if case_insensitive else 0
     try:
         regex = re.compile(pattern, flags)
     except re.error as e:
-        return _error(f"Error: Invalid regex: {e}")
+        return failure(f"Error: Invalid regex: {e}")
 
     base = Path(working_dir)
     if root.is_file():
@@ -544,7 +545,9 @@ def grep_files(
     return _ok(output)
 
 
-_OPS = {
+#: Every operation the tools can ask for; the single source of truth for the
+#: worker protocol and the in-process dispatch alike.
+OPS = {
     "read_file": read_file,
     "write_file": write_file,
     "edit_file": edit_file,
@@ -553,14 +556,30 @@ _OPS = {
 }
 
 
+def request(op: str, args: dict) -> dict:
+    """The one JSON request shape the worker script understands."""
+    return {"op": op, "args": args}
+
+
+def run_op(op: str, args: dict) -> dict:
+    """Execute operation *op* -- the entry point both call sites share.
+
+    An exception never escapes as a traceback: it becomes the protocol's
+    failure result so the caller always gets a ``dict``.
+    """
+    try:
+        return OPS[op](**args)
+    except Exception as e:
+        return failure(f"Error: {type(e).__name__}: {e}")
+
+
 def main() -> None:
     """Entry point when executed as a script inside the sandbox."""
     try:
-        request = json.load(sys.stdin)
-        op = _OPS[request["op"]]
-        result = op(**request.get("args", {}))
+        req = json.load(sys.stdin)
+        result = run_op(req["op"], req.get("args", {}))
     except Exception as e:  # never let a traceback replace the JSON contract
-        result = _error(f"Error: {type(e).__name__}: {e}")
+        result = failure(f"Error: {type(e).__name__}: {e}")
     json.dump(result, sys.stdout)
 
 
