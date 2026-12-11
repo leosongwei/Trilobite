@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
+from src.trilobite.config import normalize_sandbox_mode
 from src.trilobite.tools.tool import Tool
 
 #: Bubblewrap sandbox for bash: the whole tree is mounted read-only, then the
@@ -82,7 +83,7 @@ def sandbox_enabled(config: dict | None) -> bool:
     their ``/tmp`` matches the namespace bash actually sees: sandboxed bash
     has the session scratch bound onto ``/tmp``, unsandboxed bash the host's.
     """
-    return (config or {}).get("bash_sandbox", "auto") != "off" and _bwrap_available()
+    return normalize_sandbox_mode((config or {}).get("bash_sandbox")) != "off" and _bwrap_available()
 
 
 def _build_bwrap_argv(
@@ -257,7 +258,7 @@ class BashTool(Tool):
         #   off            - never sandbox.
         # Only the working directory plus granted additional_dirs are writable
         # inside the sandbox; everything else is read-only.
-        sandbox_mode = (config or {}).get("bash_sandbox", "auto")
+        sandbox_mode = normalize_sandbox_mode((config or {}).get("bash_sandbox"))
         sandbox_warning = ""
         use_sandbox = sandbox_enabled(config)
         if not use_sandbox and sandbox_mode != "off":

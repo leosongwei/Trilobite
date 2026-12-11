@@ -201,7 +201,7 @@ def is_within_directory(candidate: str, base: str) -> bool:
 
 ### bash 工具
 
-**沙箱隔离（Linux）。** bash 工具默认运行在 bubblewrap 沙箱中（config 的 `bash_sandbox` 键：`auto` 为默认，探测到 `bwrap` 可用就启用，否则裸跑并在结果中提示；`on` 强制启用，不可用则拒绝执行；`off` 关闭沙箱）。沙箱挂载布局：
+**沙箱隔离（Linux）。** bash 工具默认运行在 bubblewrap 沙箱中（config 的 `bash_sandbox` 键：`auto` 为默认，探测到 `bwrap` 可用就启用，否则裸跑并在结果中提示；`on` 强制启用，不可用则拒绝执行；`off` 关闭沙箱；YAML 把未加引号的 `on`/`off` 读成布尔值，加载时按字面模式归一化，未知值回落 `auto`）。沙箱挂载布局：
 
 ```
 bwrap --ro-bind / / --dev /dev --proc /proc \
@@ -216,6 +216,8 @@ bwrap --ro-bind / / --dev /dev --proc /proc \
 整个文件系统只读，仅工作目录、已授权目录（全局 `allowed_dirs` + 按会话 additional directories，与文件工具的授权集一致）和会话的 scratch 空间可写；`/tmp` 挂载 session 文件夹下的 `tmp/` 目录（不存在时自动创建；创建失败则整个 run 中止并广播 error 事件——与模型 API 请求失败同语义，由用户处理 session 目录的权限问题），每个会话独立、在会话内跨 bash 调用持久；`/dev/shm` 继承宿主。
 
 **GPU 设备透传。** 沙箱内 `--dev /dev` 挂载的是全新 devtmpfs，不含宿主的 GPU 设备节点，CUDA/ROCm 程序会在沙箱里找不到 GPU。因此在 `--dev` 之后，工具代码先检查设备节点存在性，仅把实际存在的 NVIDIA（`/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`、`/dev/nvidia-uvm-tools`、`/dev/nvidia-modeset`）、AMD（`/dev/dri`、`/dev/kfd`）节点用 `--dev-bind-try` 透传进沙箱——无 GPU 机器的 bwrap 命令行上不出现设备 bind（`ps` 输出干净）；`--dev-bind-try` 同时兜底存在性检查失效的竞态。这些 bind 必须位于 `--dev` 之后，否则会被新挂载的 devtmpfs 遮蔽。设备节点是只读边界外的一个明确例外，仅透传不改变文件系统写入边界；GPU 计算所需的宿主驱动库（`libcuda.so` 等）通过整体的只读根挂载自然可见。
+
+**不能嵌套 namespace。** 沙箱内进程不带 `CAP_SYS_ADMIN`，也没有获得它的途径：内层 `bwrap`（`clone(CLONE_NEWNS|CLONE_NEWUSER)` 返回 EPERM）、`unshare -m`、`docker`/`podman` 都因创建 namespace 被拒而失败；Ubuntu 的 `bwrap-userns-restrict` AppArmor profile 还会拒绝沙箱内的所有 capability 检查，`--cap-add` 也补不回来。需要在 namespace 里运行的工作（构建镜像、跑容器、测试 bwrap 本身）用 `bash_sandbox: off` 在宿主执行。
 
 可写目录中缺失的路径会被跳过（`--bind` 要求挂载目标存在）；GPU 设备节点的存在性同样由工具代码预检查（见上）。沙箱探测结果在进程内缓存。`bwrap` 不可用或非 Linux 平台时，bash 退化为普通执行（`auto` 模式带提示；`on` 模式直接拒绝），行为与未启用沙箱一致。
 
