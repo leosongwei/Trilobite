@@ -25,7 +25,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useStore } from '../store'
 import TurnBlock from './TurnBlock.vue'
 import UserMessage from './UserMessage.vue'
@@ -99,6 +99,10 @@ function scrollToBottom() {
   }
 }
 
+// 用户是否钉在底部（最近一次滚动的位置决定）。视口高度变化时据此决定是否
+// 重新对齐——见 onMounted 的 ResizeObserver。
+let pinnedToBottom = true
+
 // 内容比视口还短却仍有更早的消息时，自动扩窗直到填满视口，避免出现"看得到
 // 空白却无法滚动加载"的死区。扩窗受 MAX_FILL 条数硬上限约束（不依赖滚动测量，
 // 见常量注释），视口已满时也提前返回——不打扰正在翻历史的用户；扩窗发生在
@@ -121,6 +125,7 @@ function onScroll() {
   if (loadingMore) return
   const el = chatRef.value
   if (!el) return
+  pinnedToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_THRESHOLD
   if (el.scrollTop <= TOP_THRESHOLD && hasMoreAbove.value) {
     loadMore()
     return
@@ -329,5 +334,17 @@ watch(
 onMounted(() => {
   resetWindow()
   nextTick(() => { scrollToBottom(); void fillViewport() })
+
+  // 视口高度变化（手机键盘弹出/收起、地址栏收起、旋转屏幕、输入框增高）会
+  // 缩短滚动区，原本钉底的视口会把最新内容挤出屏外。此时重新钉底；用户正在
+  // 翻历史则保持不动。
+  const el = chatRef.value
+  if (!el) return
+  const ro = new ResizeObserver(() => {
+    if (pinnedToBottom) scrollToBottom()
+    pinnedToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_THRESHOLD
+  })
+  ro.observe(el)
+  onUnmounted(() => ro.disconnect())
 })
 </script>
