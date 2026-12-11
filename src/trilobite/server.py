@@ -47,7 +47,6 @@ from src.trilobite.git_ops import (
 )
 from src.trilobite.image_storage import ext_to_mime, save_image
 from src.trilobite.messages import Image, UserMessage
-from src.trilobite.sandbox import bwrap_available
 from src.trilobite.projects import (
     create_project as projects_create,
     delete_project as projects_delete,
@@ -911,13 +910,8 @@ def _fs_roots(agent: Agent) -> list[Path]:
 
 def _fs_resolve(agent: Agent, path: str) -> Path:
     """Resolve a file-manager path, enforcing the workspace boundary."""
-    # Mirrors the agent's file tools: /tmp is remapped onto the session
-    # scratch only while the sandbox binds it there (see execute_tool).
-    session_tmp = (
-        agent.session_dir / "tmp" if agent.use_bwrap and bwrap_available() else None
-    )
     filepath, error, perm_path = resolve_file_path(
-        path, Path(agent.working_dir), agent.all_additional_dirs, session_tmp
+        path, Path(agent.working_dir), agent.all_additional_dirs
     )
     if perm_path or error:
         raise HTTPException(status_code=400, detail=error or "path outside workspace")

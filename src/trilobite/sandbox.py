@@ -195,19 +195,20 @@ class FileSandbox:
 
     With ``enabled`` False the very same ``file_ops`` function runs in the
     server process (no sandbox available, or the session opted out); with it
-    True the operation happens in a separate ``python3 file_ops.py`` process
-    under bwrap, so no disk access escapes the sandbox boundary.
+    True the operation happens in a one-shot ``python3 file_ops.py`` process
+    under bwrap (the same mount layout as bash, session scratch bound onto
+    ``/tmp``), so no disk access escapes the sandbox boundary.
     """
 
     def __init__(
         self,
         enabled: bool,
         writable_dirs: Sequence[Path] = (),
-        session_tmp: Path | None = None,
+        tmp_bind: Path | None = None,
     ):
         self.enabled = enabled and bwrap_available()
         self._writable_dirs = list(writable_dirs)
-        self._session_tmp = session_tmp
+        self._tmp_bind = tmp_bind
 
     def run(self, op: str, args: dict) -> dict:
         """Execute the ``file_ops`` operation *op* with *args*."""
@@ -225,17 +226,19 @@ class FileSandbox:
                 "ok": False,
                 "error": "Error: no system python3 found for the sandboxed file worker",
             }
-        writable = list(self._writable_dirs)
-        if self._session_tmp is not None:
-            # The file tools reach the session scratch through its real path
-            # (the caller remaps /tmp onto it), so it must be writable too.
+        if self._tmp_bind is not None:
+            # Same layout as the bash sandbox: the session scratch is bound
+            # onto /tmp, so paths the model writes as /tmp/... name the
+            # session's own area here too. bwrap requires the bind target to
+            # exist.
             try:
-                self._session_tmp.mkdir(parents=True, exist_ok=True)
+                self._tmp_bind.mkdir(parents=True, exist_ok=True)
             except OSError:
                 pass
-            writable.append(self._session_tmp)
         argv = build_bwrap_argv(
-            [python, "-B", "-E", "-s", str(_WORKER)], writable
+            [python, "-B", "-E", "-s", str(_WORKER)],
+            self._writable_dirs,
+            tmp_bind=self._tmp_bind,
         )
         try:
             proc = subprocess.run(

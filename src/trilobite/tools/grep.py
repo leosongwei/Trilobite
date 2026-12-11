@@ -67,7 +67,6 @@ class GrepTool(Tool):
         working_dir: Path,
         session_dir: Path,
         additional_dirs: list[Path] | None = None,
-        session_tmp: Path | None = None,
         file_sandbox: FileSandbox | None = None,
         pattern: str = "",
         path: str = "",
@@ -79,7 +78,7 @@ class GrepTool(Tool):
         **kwargs: Any,
     ) -> str:
         root, error, perm_path = resolve_file_path(
-            path or ".", working_dir, additional_dirs, session_tmp
+            path or ".", working_dir, additional_dirs
         )
         if perm_path:
             return f"Error: {error}"

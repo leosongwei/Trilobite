@@ -74,7 +74,6 @@ class ReadTool(Tool):
         working_dir: Path,
         session_dir: Path,
         additional_dirs: list[Path] | None = None,
-        session_tmp: Path | None = None,
         file_sandbox: FileSandbox | None = None,
         config: dict | None = None,
         filename: str = "",
@@ -84,7 +83,7 @@ class ReadTool(Tool):
         **kwargs: Any,
     ) -> str | dict[str, Any]:
         filepath, error, perm_path = resolve_file_path(
-            filename, working_dir, additional_dirs, session_tmp
+            filename, working_dir, additional_dirs
         )
         if perm_path:
             return {"result": error, "permission": perm_path}

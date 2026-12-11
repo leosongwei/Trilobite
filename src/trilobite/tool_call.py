@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 from src.trilobite.tools.read import ReadTool
 from src.trilobite.tools.edit import EditTool
 from src.trilobite.tools.write import WriteTool
-from src.trilobite.sandbox import FileSandbox, bwrap_available
+from src.trilobite.sandbox import FileSandbox
 from src.trilobite.tools.bash import BashTool
 from src.trilobite.tools.glob import GlobTool
 from src.trilobite.tools.grep import GrepTool
@@ -236,18 +236,14 @@ def execute_tool(
     # storing images it reads from disk.
     if tool_name == "read":
         kwargs["config"] = config
-    # While the sandbox is active, its /tmp is the session's scratch
-    # directory; the file tools remap /tmp onto it so both see one namespace.
-    # Without the sandbox /tmp keeps its host meaning and no remapping is
-    # done -- /tmp stays implicitly allowed either way (see resolve_file_path).
-    sandboxed = use_bwrap and bwrap_available()
-    session_tmp = session_dir / "tmp" if sandboxed else None
-    kwargs["session_tmp"] = session_tmp
+    # Both sandboxed tools bind the session scratch onto /tmp, so "/tmp/..."
+    # names the session's own area there and the host's /tmp without the
+    # sandbox; nothing rewrites the path on the way in.
     if tool_name in FILE_TOOLS:
         kwargs["file_sandbox"] = FileSandbox(
             enabled=use_bwrap,
             writable_dirs=[working_dir] + list(additional_dirs or []),
-            session_tmp=session_tmp,
+            tmp_bind=session_dir / "tmp",
         )
     result = tool.execute(
         working_dir=working_dir,

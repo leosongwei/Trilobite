@@ -72,7 +72,7 @@ allowed_dirs: []
 
 ### Session scratch（`/tmp`）
 
-每个 session 的 `tmp/` 目录（session 目录下）是该会话的 scratch 空间。沙箱开启时 bwrap 把它绑定为沙箱内的 `/tmp`（会话独立、跨调用持久）；文件工具（`read`/`write`/`edit`/`glob`/`grep`）与文件管理器把绝对路径 `/tmp/...` 重定向到同一目录，因此 bash 与文件工具共享同一个 `/tmp` 命名空间：bash 里写入 `/tmp/foo` 的文件可以直接用 `read` 读回，反之亦然。沙箱关闭时（session 的 Use bwrap 未勾选，或 bwrap 不可用降级）不重定向，两边都直接访问宿主共享的 `/tmp`，命名空间仍然一致。
+每个 session 的 `tmp/` 目录（session 目录下）是该会话的 scratch 空间。沙箱开启时 bwrap 把它绑定为沙箱内的 `/tmp`（会话独立、跨调用持久），bash 与五个文件工具的沙箱进程用的是**同一份挂载布局**，路径原样传递、不做任何重写：bash 里写入的 `/tmp/foo` 与 `read`/`write`/`edit`/`glob`/`grep` 看到的 `/tmp/foo` 是同一个文件。沙箱关闭时（session 的 Use bwrap 未勾选，或 bwrap 不可用降级）没有这层绑定，`/tmp` 就是宿主共享的 `/tmp`，文件工具与 bash 同样一致。`/tmp` 下的路径在两种模式下都隐式允许（不触发权限审批）。
 
 该目录**隐式授权**：访问 `/tmp` 不走权限审批、不加入 `additional_dirs`、不持久化，也不出现在侧边栏 Allowed directories 中；敏感文件过滤仍然生效。
 
@@ -221,7 +221,7 @@ bwrap --ro-bind / / --dev /dev --proc /proc \
 
 可写目录中缺失的路径会被跳过（`--bind` 要求挂载目标存在）；GPU 设备节点的存在性同样由工具代码预检查（见上）。沙箱探测结果在进程内缓存。`bwrap` 不可用或非 Linux 平台时退化为普通执行（bash 结果带提示），文件工具同样退回进程内执行。
 
-**文件工具的沙箱 worker。** `read`/`write`/`edit`/`glob`/`grep` 的实际磁盘操作由 `file_ops.py` 实现，同一个函数有两种执行位置：沙箱关闭时在服务进程内直接调用；沙箱开启时以 `python3 file_ops.py` 子进程在 bwrap 内执行（stdin 收一条 JSON 请求 `{"op", "args"}`，stdout 回一条 JSON 结果，路径由父进程用 `resolve_file_path` 解析并授权后传入）。worker 是**一次性进程**：每次工具调用才 `bwrap … python3 file_ops.py` 启动一次，返回结果后立即退出，没有常驻 worker、也不跨调用保留任何状态（每次调用都是一套全新的 namespace 与进程）。worker 只依赖标准库、且明确用**系统解释器**（`system_python()`，绝不回落到 trilobite 自己的 venv），因此子进程不需要 PYTHONPATH 也不需要 `site-packages`。挂载布局与 bash 相同，但可写集里额外包含 session 的 `tmp/`（文件工具的 `/tmp` 映射走它的真实路径，因此不 bind 到 `/tmp`）。worker 超时 120s，崩溃/无 JSON 输出时返回工具错误。
+**文件工具的沙箱 worker。** `read`/`write`/`edit`/`glob`/`grep` 的实际磁盘操作由 `file_ops.py` 实现，同一个函数有两种执行位置：沙箱关闭时在服务进程内直接调用；沙箱开启时以 `python3 file_ops.py` 子进程在 bwrap 内执行（stdin 收一条 JSON 请求 `{"op", "args"}`，stdout 回一条 JSON 结果，路径由父进程用 `resolve_file_path` 解析并授权后传入）。worker 是**一次性进程**：每次工具调用才 `bwrap … python3 file_ops.py` 启动一次，返回结果后立即退出，没有常驻 worker、也不跨调用保留任何状态（每次调用都是一套全新的 namespace 与进程）。worker 只依赖标准库、且明确用**系统解释器**（`system_python()`，绝不回落到 trilobite 自己的 venv），因此子进程不需要 PYTHONPATH 也不需要 `site-packages`。挂载布局与 bash 完全相同（session `tmp/` 同样绑定到 `/tmp`），因此路径不需要任何改写。worker 超时 120s，崩溃/无 JSON 输出时返回工具错误。
 
 **环境净化。** 所有沙箱子进程（bash 与文件 worker）都以 `clean_env()` 启动：剔除 `VIRTUAL_ENV`、`CONDA_PREFIX`、`PYTHONHOME`/`PYTHONPATH`/`PYTHONSTARTUP`/`PYTHONUSERBASE`、`PIP_REQUIRE_VIRTUALENV`、`UV_PROJECT*` 等变量，并把 venv 的 `bin` 目录从 `PATH` 中滤掉（服务自身 `sys.prefix`/`sys.base_prefix`/`VIRTUAL_ENV` 的 bin 目录，以及任何 `.venv`/`venv`/`virtualenv` 路径段）；`PATH` 被滤空时回落到 `/usr/local/bin:/usr/bin:/bin`。效果是沙箱内的 `python`/`pip` 就是用户默认环境里的那个，而不是 trilobite 的 venv。
 
