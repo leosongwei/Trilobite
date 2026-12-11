@@ -45,6 +45,12 @@ DEFAULT_CONFIG = {
 }
 
 
+#: Config keys that no longer exist. Old config files are expected to still
+#: carry them (the bash sandbox switch moved to session.json's ``use_bwrap``);
+#: they are dropped on load so a leftover setting never breaks startup.
+_REMOVED_KEYS = ("bash_sandbox",)
+
+
 @dataclass
 class Model:
     """A predefined model definition from the ``models`` config list."""
@@ -199,6 +205,8 @@ def init_config() -> dict:
             user_config = yaml.safe_load(f) or {}
             config.update(user_config)
 
+    for key in _REMOVED_KEYS:
+        config.pop(key, None)
     return config
 
 

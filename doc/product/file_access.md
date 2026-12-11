@@ -201,7 +201,7 @@ def is_within_directory(candidate: str, base: str) -> bool:
 
 ### bash 工具
 
-**沙箱隔离（Linux）。** 沙箱由 **session 级开关** `use_bwrap` 控制（侧边栏信息面板 model 行下的 `Use bwrap` 复选框，默认勾选，写入 `use_bwrap` 字段持久化；旧 session 无该字段视为开启；subagent 派生时继承父会话的值）。开启时 `bash` 与文件工具（`read`/`write`/`edit`/`glob`/`grep`）的磁盘访问都发生在 bubblewrap 沙箱内；关闭则全部直接访问宿主。探测到 `bwrap` 不可用时自动降级为裸跑，bash 结果带提示。沙箱挂载布局：
+**沙箱隔离（Linux）。** 沙箱由 **session 级开关** `use_bwrap` 控制（侧边栏信息面板 model 行下的 `Use bwrap` 复选框，默认勾选，写入 `use_bwrap` 字段持久化；旧 session 无该字段视为开启；subagent 派生时继承父会话的值）。开启时 `bash` 与文件工具（`read`/`write`/`edit`/`glob`/`grep`）的磁盘访问都发生在 bubblewrap 沙箱内；关闭则全部直接访问宿主。探测到 `bwrap` 不可用时自动降级为裸跑，bash 结果带提示。旧配置文件里遗留的 `bash_sandbox` 键在加载时被丢弃（不报错、不再生效），沙箱只由 session 的 `use_bwrap` 决定。沙箱挂载布局：
 
 ```
 bwrap --ro-bind / / --dev /dev --proc /proc \
