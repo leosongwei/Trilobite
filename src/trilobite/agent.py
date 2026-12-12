@@ -1385,6 +1385,11 @@ class Agent:
                 if not model.content and not model.think and not model.tool_calls:
                     self._log.warning("TURN produced EMPTY model output (no content/thinking/tool_calls)")
 
+                # Set by a `wbs` closure tool result (see below): it ends this
+                # run after the current batch. Initialised per turn, because a
+                # plain-text turn never enters the tool_calls branch and must
+                # not read an unbound variable.
+                wi_closed = False
                 if model.tool_calls:
                     # Persist the model message (with tool_calls) before
                     # executing tools, so a crash between tools leaves a
@@ -1397,7 +1402,6 @@ class Agent:
                     # after every sibling call of the batch (stable sort):
                     # "other calls run to completion before the suspension
                     # starts" holds by construction.
-                    wi_closed = False
                     for tc in sorted(model.tool_calls, key=lambda c: c.name == "sleep_until"):
                         args = {}
                         try:
