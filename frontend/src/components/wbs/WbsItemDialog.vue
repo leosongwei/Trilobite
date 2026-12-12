@@ -210,6 +210,8 @@ import WbsChildTable, { type ChildRow } from './WbsChildTable.vue'
 const props = defineProps<{
   open: boolean
   parentWi: number | null
+  /** Project to start with — the view's active project filter, if any. */
+  projectDefault?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -275,7 +277,7 @@ watch(
     if (!open) return
     tab.value = 'blank'
     parentInput.value = props.parentWi ? String(props.parentWi) : ''
-    projectId.value = null
+    projectId.value = props.projectDefault ?? null
     place.value = 'end'
     anchorInput.value = ''
     name.value = ''
