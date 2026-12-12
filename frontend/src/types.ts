@@ -272,7 +272,6 @@ export interface WbsNote {
 export interface WbsTodo {
   need_you: WbsItem[]
   running: WbsItem[]
-  gated: WbsItem[]
   queued: WbsItem[]
   issues: WbsItem[]
 }

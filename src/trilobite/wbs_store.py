@@ -583,7 +583,6 @@ class WorkItemStore:
         ready_ids = {r["wi_number"] for r in ready}
         running: list[dict] = []
         need_you: list[dict] = []
-        gated: list[dict] = []
         queued: list[dict] = []
         issues: list[dict] = []
 
@@ -598,8 +597,8 @@ class WorkItemStore:
                 running.append(row)
             if row["attention"]:
                 need_you.append(row)
-            if row["is_gate"] and row["status"] == STATUS_ASN:
-                (need_you if row["prereq_ok"] else gated).append(row)
+            if row["is_gate"] and row["status"] == STATUS_ASN and row["prereq_ok"]:
+                need_you.append(row)
             if row["wi_number"] in ready_ids:
                 row["session"] = sessions.get(row["wi_number"])
                 queued.append(row)
@@ -608,12 +607,10 @@ class WorkItemStore:
                     issues.append({**row, "issue": "工作目录未知（无项目且未记录 work_dir）"})
         running.sort(key=lambda r: r["wi_number"])
         need_you.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
-        gated.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
         queued.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
         return {
             "need_you": need_you,
             "running": running,
-            "gated": gated,
             "queued": queued,
             "issues": issues,
         }

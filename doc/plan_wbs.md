@@ -1088,7 +1088,6 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 - **主视图右栏（待办）**分四段，每段带计数、可折叠：
   1. **需要你处理**：`role='user'` 且已到队首的 WI（review 型给【通过】【驳回】，普通型给【完成】【取消】）、`attention IN ('stalled','interrupted','error')` 的 WI（给【重试】【取消】）、"通道会话丢失/工作目录不存在"的修复提示。
   2. **进行中**：所有 `WRK` 的原子 WI + 其 lane 会话（点击跳会话）+ 已运行时长；同序号多行即并行档，行内标 lane 名以便区分。
-  3. **等待人工闸口**：`user` 角色 WI 尚未到队首（说明前面还有任务），显示"等待前置任务"。
   4. **排队中**：就绪但未派发（含因调度暂停/并发上限而排队）的 WI。
 - **树视图**：缩进递归树（参考 `FileTree.vue` 的懒展开/`Set` 展开态模式，这里是全量数据不需懒加载）；每行：展开箭头、`WI00123`、名称、角色徽章、状态徽章、序号；行尾 hover 快捷动作（详情/取消/重试）；`user` 待办行与停滞行左侧有高亮条。展开状态记 localStorage。迭代产生的同源 WI 用细连线/`↳` 前缀显示。
 - **详情抽屉**内容：
@@ -1149,7 +1148,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | `POST` | `/items/{wi}/retry` | 清 `attention`、lane 会话 `stopped→idle`、WI → `ASN` |
 | `POST` | `/items/{wi}/comments` | 追加用户 note：`{text}` |
 | `DELETE` | `/items/{wi}` | 递归删除整棵子树（含 `CLS`/`CAN`）；子树里只要没有正在执行的原子 WI 就允许，否则 409 |
-| `GET` | `/todo` | 待办数据：`{need_you: [...], running: [...], gated: [...], queued: [...], issues: [...]}` |
+| `GET` | `/todo` | 待办数据：`{need_you: [...], running: [...], queued: [...], issues: [...]}` |
 | `GET` | `/events?limit=200&wi=` | 审计/活动流（排障与"最近发生了什么"） |
 
 响应里的 WI 结构（`WbsItem`）：
@@ -1195,7 +1194,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | `components/WbsView.vue` | 容器：顶部栏（项目/调度开关/新建/两个 Tab）、错误横幅、详情抽屉挂载、`wbsTick` 轮询生命周期 |
 | `components/wbs/WbsTableView.vue` | 过滤器（chip + 添加面板）+ 总表（列/排序/hover 动作） |
 | `components/wbs/WbsTreeView.vue` | 递归树（`Set` 展开态 + localStorage） |
-| `components/wbs/WbsTodoPanel.vue` | 四段待办（需你处理/进行中/等待闸口/排队中 + issues） |
+| `components/wbs/WbsTodoPanel.vue` | 四段待办（需你处理/进行中/排队中 + issues） |
 | `components/wbs/WbsDetailDrawer.vue` | 详情/编辑/动作/子任务表/notes 时间线/迭代链 |
 | `components/wbs/WbsItemDialog.vue` | 新建对话框：`空白` / `批量` / `从模板` 三个 Tab，含父 WI 树选择器与校验 |
 | `components/wbs/WbsTemplateForm.vue` | 模板实例化面板：模板下拉（含无效模板的 errors）+ 参数表单（required/default/description）+ 结构预览（占位符已替换） |
@@ -1288,7 +1287,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
    把这段念给用户确认（用户可以顺手改措辞/顺序）。
 3. **真写**（去掉 `dry_run`）：一个事务建 4 个 WI，返回 `WI01006…WI01009`（全部 `ASN`）。父 `WI01000` 若此前已 `CLS`（子任务全完成）→ 按 §2.1 自动重开为 `ASN`；若还在跑则保持 `WRK`。
 4. **不自动启动**：创建从不触发 run；且 `WI01006`（`user`）= 700/800/900 的前置组 → 无论调度器开没开，三个 feature 都不会先跑。若 `WI01000` 里 600 之前的组还有没跑完的，它们照常跑完才会轮到 600——这正是"插到末尾"。
-5. **用户看一眼**：WBS 视图待办出现 `WI01006 看一眼前三期计划 [通过][驳回]`；700/800/900 显示"等待人工闸口"。
+5. **用户看一眼**：WBS 视图待办出现 `WI01006 看一眼前三期计划 [通过][驳回]`；700/800/900 在闸口通过前不派发。
 6. **放行**：点【通过】→ `WI01006` `CLS` → 下一 tick 派发 `WI01007`（builder 会话，owner=`WI01000` 的那个 builder，可能复用它之前跑过任务的上下文）→ 关闭后依次 800、900。
 7. **事后纠错**：顺序不对 → `wbs {cmd:"update", args:{wi:800, seq:…}}` 或 UI 子任务表行尾 `↑↓`；任务写错 → `wbs {cmd:"update"}` 改名/改描述，或 `wbs {cmd:"cancel"}` 软取消。
 
@@ -1367,7 +1366,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | 没有"卡住"的表达 | `attention` + `attempts` + `last_error` | 模型漏调关闭工具、run 出错、用户中断都必须落一个能恢复能展示的中间态 |
 | `notes: str`（append） | `wi_notes` 行表（作者 + 时间 + 类型） | 需要区分"谁写的、什么时候、因为什么"，且不可变 |
 | 状态只有 ASN/WRK/CAN/CLS | 保持四态 + 补充非原子 WI 的推导规则、祖先激活与收敛 | 四态不足以描述"非原子 WI 何时算完成"，用推导规则补齐（不新增状态值） |
-| 待办面板未定义内容 | 定义为四段（需你处理/进行中/等待闸口/排队中 + issues） | 交互要可实施 |
+| 待办面板未定义内容 | 定义为三段（需你处理/进行中/排队中 + issues） | 交互要可实施 |
 | 「其他必要信息（TODO，需要设计）」 | §六.3 给出提示词骨架，§六.4 给出注入模板 | 补全草稿留白 |
 | 未提持久化 | 单 SQLite 库 + WAL + FULL + 自检/备份/恢复阶梯 + JSON 原子写 | 抗断电是本设计的硬要求 |
 | 未提 WI 模板 | `~/.config/trilobite/wi_template/` 的 YAML 模板 + 参数占位符 + `wbs template.*` 子命令（主会话可建、WBS 会话只可关） | 让"常用分解"可复用，也让人与 agent 一起按流程建树 |

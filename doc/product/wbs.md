@@ -67,7 +67,7 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 
 ## 前端
 
-`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 等待闸口 / 排队中 + issues）、`WbsDetailDrawer`（字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置 + `dry_run` 预览；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（子 WI 表格编辑器：名称/描述/角色/序号/评审，可增删行，角色留空即 `user`）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
+`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 排队中 + issues）、`WbsDetailDrawer`（字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置 + `dry_run` 预览；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（子 WI 表格编辑器：名称/描述/角色/序号/评审，可增删行，角色留空即 `user`）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
 
 ## 代码
 

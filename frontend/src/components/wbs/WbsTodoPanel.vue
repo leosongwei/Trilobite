@@ -73,27 +73,6 @@
       </section>
 
       <section class="todo-section">
-        <button class="section-head" @click="toggle('gated')">
-          <span class="ms ms-expand section-arrow" :class="{ open: !collapsed.gated }"></span>
-          <span class="section-title">等待人工闸口</span>
-          <span class="section-count">{{ gated.length }}</span>
-        </button>
-        <div v-if="!collapsed.gated" class="section-body">
-          <div v-if="!gated.length" class="todo-hint">没有等待中的人工任务</div>
-          <div v-for="item in gated" :key="item.wi_number" class="todo-item compact">
-            <div class="item-line" @click="emit('select', item.wi_number)">
-              <span class="item-wi mono">{{ item.display }}</span>
-              <span class="item-name" :title="item.description || item.name">{{ item.name }}</span>
-            </div>
-            <div class="item-meta">
-              <span class="item-pending">等待前置任务</span>
-              <span class="item-time">序号 {{ item.sequence_num }}</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="todo-section">
         <button class="section-head" @click="toggle('queued')">
           <span class="ms ms-expand section-arrow" :class="{ open: !collapsed.queued }"></span>
           <span class="section-title">排队中</span>
@@ -158,12 +137,11 @@ const emit = defineEmits<{
   openSession: [sessionId: string]
 }>()
 
-type Section = 'need_you' | 'running' | 'gated' | 'queued' | 'issues'
+type Section = 'need_you' | 'running' | 'queued' | 'issues'
 
 const collapsed = reactive<Record<Section, boolean>>({
   need_you: false,
   running: false,
-  gated: true,
   queued: true,
   issues: false,
 })
@@ -191,7 +169,6 @@ function withReason(item: WbsItem): WbsItem & { reason: string } {
 
 const needYou = computed(() => (props.todo?.need_you ?? []).map(withReason))
 const running = computed(() => props.todo?.running ?? [])
-const gated = computed(() => props.todo?.gated ?? [])
 const queued = computed(() => props.todo?.queued ?? [])
 const issues = computed(() => (props.todo?.issues ?? []).map(withReason))
 
