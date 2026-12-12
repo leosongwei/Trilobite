@@ -75,6 +75,10 @@
               <option v-for="p in state.wbs.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
             </select>
             <input v-else v-model="newValue" class="input small" placeholder="值" @keyup.enter="addFilter" />
+            <label class="neg" title="取反：保留不匹配的条目">
+              <input v-model="newNegate" type="checkbox" />
+              非
+            </label>
             <button class="btn primary" :disabled="!newValue.trim()" @click="addFilter">添加</button>
             <button class="btn" @click="addOpen = false">取消</button>
           </div>
@@ -167,6 +171,8 @@ type FilterType = 'name' | 'status' | 'role' | 'project'
 interface Filter {
   type: FilterType
   value: string
+  /** Keep the items that do *not* match (「状态 ≠ CLS」 = 未完成的). */
+  negate: boolean
 }
 
 const STATUSES = ['ASN', 'WRK', 'CLS', 'CAN']
@@ -179,13 +185,13 @@ function loadFilters(): Filter[] {
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(
+    return (parsed as Filter[]).filter(
       (f): f is Filter =>
         !!f &&
         typeof f === 'object' &&
-        typeof (f as Filter).type === 'string' &&
-        typeof (f as Filter).value === 'string',
-    )
+        typeof f.type === 'string' &&
+        typeof f.value === 'string',
+    ).map((f) => ({ type: f.type, value: f.value, negate: f.negate === true }))
   } catch {
     return []
   }
@@ -201,6 +207,7 @@ const projectFilter = ref<string | null>(null)
 const addOpen = ref(false)
 const newType = ref<FilterType>('name')
 const newValue = ref('')
+const newNegate = ref(false)
 const detail = ref<WbsItem | null>(null)
 const dialogOpen = ref(false)
 const dialogParent = ref<number | null>(null)
@@ -268,19 +275,24 @@ const filtered = computed<WbsItem[]>(() => {
     if (!v) continue
     const lower = v.toLowerCase()
     rows = rows.filter((item) => {
+      let hit: boolean
       switch (f.type) {
         case 'name':
-          return item.name.toLowerCase().includes(lower)
+          hit = item.name.toLowerCase().includes(lower)
+          break
         case 'status':
-          return item.status === v.toUpperCase()
+          hit = item.status === v.toUpperCase()
+          break
         case 'role':
-          return (item.role ?? '').toLowerCase() === lower
-
+          hit = (item.role ?? '').toLowerCase() === lower
+          break
         case 'project':
-          return item.project_id === v || (item.project_name ?? '').toLowerCase() === lower
+          hit = item.project_id === v || (item.project_name ?? '').toLowerCase() === lower
+          break
         default:
-          return true
+          hit = true
       }
+      return f.negate ? !hit : hit
     })
   }
   return rows
@@ -297,14 +309,16 @@ function filterLabel(f: Filter): string {
   if (f.type === 'project') {
     value = state.wbs.projects.find((p) => p.id === f.value)?.name ?? f.value
   }
-  return `${names[f.type]} ${value}`
+  if (!f.negate) return `${names[f.type]} ${value}`
+  return f.type === 'name' ? `名称不含 ${value}` : `${names[f.type]} ≠ ${value}`
 }
 
 function addFilter() {
   const value = newValue.value.trim()
   if (!value) return
-  filters.value = [...filters.value, { type: newType.value, value }]
+  filters.value = [...filters.value, { type: newType.value, value, negate: newNegate.value }]
   newValue.value = ''
+  newNegate.value = false
   addOpen.value = false
 }
 
@@ -645,6 +659,15 @@ function reject(wi: number) {
 }
 .chip-x:hover {
   opacity: 1;
+}
+.add-panel .neg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
 }
 .chip-add {
   background: var(--bg-inset);

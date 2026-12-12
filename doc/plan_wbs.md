@@ -1082,7 +1082,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 
 - **顶部栏**：项目下拉（全部/某项目，数据源 `GET /api/wbs/projects`；仅前端过滤也能用，但列表接口支持 `project_id` 下推）、调度开关（`运行中`/`已暂停`，即 `wbs_meta.scheduler_enabled`；暂停时进行中的 run 不被打断，只是不再派发新任务）、**并发指示**（`自动会话 2/4`，取自 `state.auto_sessions`；达到上限时变琥珀色并带 tooltip"已达 max_auto_sessions，排队中的 WI 会在有空位时派发"）、`[+ WorkItem]`、Tab（主视图/树视图，选择记 localStorage）、刷新状态点（上次数据版本）。
 - **主视图左栏**：
-  - `Filters: [+]`：点 `+` 弹出小面板：先选类型（`名称包含` / `状态` / `是否原子` / `项目` / `角色`），再填值，确认后成为一枚 chip；chip 尾部的 `×` 移除。**只有 AND 逻辑**（草稿要求）。过滤器写入 localStorage（键 `trilobite.wbs.filters`），刷新后保持。
+  - `Filters: [+]`：点 `+` 弹出小面板：先选类型（`名称包含` / `状态` / `项目` / `角色`），再填值，可勾**「非」**取反（`状态 ≠ CLS` = 未完成），确认后成为一枚 chip；chip 尾部的 `×` 移除。**只有 AND 逻辑**。过滤器（含 `negate`）写入 localStorage（键 `trilobite.wbs.filters`），刷新后保持。
   - 表格列：`WI`（`WI00123`，等宽字体）、`名称`、`角色`、`状态`（彩色徽章：ASN 灰 / WRK 绿闪 / CLS 蓝 / CAN 红）、`序号`、`项目`、`会话`（有 lane 会话则显示可点的会话状态，点击跳转到该会话）、`更新时间`。lane 不出现在界面（内部概念）。默认按 `wi_number DESC`；`WI`/`序号`/`状态` 表头可点切换升/降。
   - 行点击 → 打开**详情抽屉**（从右滑出，不离开列表）；行尾 hover 显示快捷按钮（详情 / 取消）。
   - 空状态：`还没有 WorkItem。[+ WorkItem] 或 [+ 批量任务]`。
