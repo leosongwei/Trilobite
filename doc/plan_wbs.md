@@ -1267,6 +1267,10 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 
 ## 十一、典型用例走查
 
+### 11.0 前置工作（DAG）
+
+`wi_deps(wi_number, requires_wi)`，schema v2 迁移加入（`MIGRATIONS[2]`，打开时先备份再迁移，老库原样保留数据）。就绪判定在原「序号档 + 祖先档」之上再加一条：`depends_on` 里每个 WI 都是 `CLS`。写入路径 `set_deps()`：单事务替换整份列表、拒绝自依赖/不存在/成环（用可达性检查），一次 `_bump()` + 一条 `deps` 事件。UI 的编辑在 `WbsDepEditor`（搜索框 `WbsItemSearch` 复用 `itemFilter.ts` 的条件语言）。
+
 ### 11.1 追加任务 + 人工闸口（要覆盖的目标用例）
 
 用户对主会话说：

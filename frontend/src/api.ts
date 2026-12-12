@@ -493,6 +493,7 @@ export function saveWbsChildren(
 export interface WbsUpdateBody {
   name?: string
   description?: string
+  depends_on?: number[]
   role?: string
   lane?: string
   sequence_num?: number

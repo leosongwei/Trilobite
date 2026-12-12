@@ -60,6 +60,12 @@ ALIASES = {
     "description": "desc",
     "project": "project",
     "project_id": "project",
+    "depends_on": "depends_on",
+    "deps": "depends_on",
+    "requires": "depends_on",
+    "prereq": "depends_on",
+    "prereqs": "depends_on",
+    "blocked_by": "depends_on",
     "anchor": "anchor",
     "before_wi": "anchor",
     "after_wi": "anchor",
@@ -204,12 +210,21 @@ COMMANDS: dict[str, Command] = {
             ("lane", "str", "new lane (empty string clears it back to the role)"),
             ("seq", "int", "new sequence number (siblings renumber when needed)"),
             ("project", "str", "project for a top-level WI (children follow)"),
+            (
+                "depends_on",
+                "list",
+                "WI numbers this one waits for (replaces the list; empty list clears)",
+            ),
             ("move_to", "int", "re-parent this subtree under another WI"),
             ("place", "str", '"end" (default) | "before" | "after" (with move_to)'),
             ("anchor", "int", "sibling used by place=before/after"),
             ("dry_run", "bool", "preview, nothing is written"),
         ],
-        notes=["only ASN items can change structure; WRK/closed may only change description"],
+        notes=[
+            "only ASN items can change structure; WRK/closed may only change description",
+            "depends_on is a DAG on top of the tree: a WI runs only after every listed WI is closed",
+            "a dependency that would close a cycle is rejected",
+        ],
         examples=['{cmd:"update", args:{wi:423, name:"coding v2"}}'],
     ),
     "cancel": Command(
@@ -548,6 +563,15 @@ def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[s
     project = store.project_of(wi)
     if project:
         lines.append(f"project: {project.get('name')}")
+    if row.get("depends_on"):
+        waiting = ", ".join(format_wi(d) for d in row["depends_on"])
+        ready = all(
+            (ctx.store.get(d) or {}).get("status") == "CLS" for d in row["depends_on"]
+        )
+        lines.append(f"depends on: {waiting}   ({'done' if ready else 'not finished yet'})")
+    blocked = store.dependents_of(wi)
+    if blocked:
+        lines.append("blocks: " + ", ".join(format_wi(w) for w in blocked))
     if row.get("description"):
         lines.append("description:")
         lines.extend(f"  {line}" for line in _clip(row["description"]).split("\n"))
@@ -562,6 +586,9 @@ def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[s
                 f"  {child['sequence_num']:>4} {format_wi(child['wi_number'])} "
                 f"{child['status']} {badge}{marker}  {child['name']}"
             )
+            if child.get("depends_on"):
+                deps = ", ".join(format_wi(d) for d in child["depends_on"])
+                lines.append(f"       waits for: {deps}")
             summary = _one_line(child.get("description"))
             if summary:
                 lines.append(f"       {summary}")
@@ -712,11 +739,22 @@ def _describe_plan(store: WorkItemStore, result: dict) -> str:
 
 
 def _cmd_update(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
+    if args.get("depends_on") is not None and set(args) <= {"wi", "depends_on"}:
+        wi = parse_wi(args["wi"])
+        deps = ctx.store.set_deps(wi, args["depends_on"], author=ctx.author)
+        shown = ", ".join(format_wi(d) for d in deps) or "(none)"
+        return {"result": f"{format_wi(wi)} now waits for: {shown}"}
+    return _update_fields(ctx, command, args)
+
+
+def _update_fields(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
     store = ctx.store
     if args.get("wi") is None and ctx.current_wi:
         args["wi"] = ctx.current_wi
     _require(command, args, "wi")
     wi = parse_wi(args["wi"])
+    if args.get("depends_on") is not None:
+        store.set_deps(wi, args["depends_on"], author=ctx.author)
     lane = args.get("lane", "keep")
     if isinstance(lane, str) and lane.strip() == "" and "lane" in args:
         lane = None

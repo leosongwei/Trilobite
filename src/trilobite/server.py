@@ -1192,6 +1192,7 @@ class WbsItemsRequest(BaseModel):
 
 class WbsUpdateRequest(BaseModel):
     name: str | None = None
+    depends_on: list[int] | None = None
     description: str | None = None
     role: str | None = None
     lane: str | None = None
@@ -1259,6 +1260,9 @@ def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None
         "start_time": row.get("start_time"),
         "complete_time": row.get("complete_time"),
         "updated_at": row.get("updated_at"),
+        "depends_on": row.get("depends_on") or store.deps_of(wi),
+        "pending_deps": row.get("pending_deps") or [],
+        "deps_ok": bool(row.get("deps_ok", True)),
         "sessions": [
             {
                 "role": session["role"],
@@ -1499,6 +1503,10 @@ async def wbs_create_tree(req: WbsItemsRequest):
 async def wbs_update_item(wi: str, req: WbsUpdateRequest):
     store = _wbs_store()
     try:
+        # Prerequisites live in their own table, so they are written by their own
+        # call -- same request, one transaction each.
+        if req.depends_on is not None:
+            store.set_deps(parse_wi(wi), req.depends_on, author="user")
         return store.update_item(
             parse_wi(wi),
             name=req.name,

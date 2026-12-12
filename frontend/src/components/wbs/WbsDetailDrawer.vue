@@ -88,6 +88,25 @@
           <div v-else class="block-hint">（无描述）</div>
         </section>
 
+        <!-- prerequisites: a DAG on top of the tree -->
+        <section class="block">
+          <div class="block-head">
+            <span class="block-title">前置工作</span>
+            <span v-if="pendingDeps.length" class="block-hint">
+              等 {{ pendingDeps.map((d) => `WI${String(d).padStart(5, '0')}`).join('、') }} 完成
+            </span>
+          </div>
+          <WbsDepEditor
+            :key="detail.wi_number"
+            :model-value="detail.depends_on ?? []"
+            :items="state.wbs.items"
+            :self="detail.wi_number"
+            :busy="busy"
+            save-label="保存前置"
+            @save="saveDeps"
+          />
+        </section>
+
         <!-- actions -->
         <section v-if="hasActions" class="block">
           <div class="block-head"><span class="block-title">动作</span></div>
@@ -215,6 +234,7 @@ import type { WbsUpdateBody } from '../../api'
 import { useStore } from '../../store'
 import WbsStatusBadge from './WbsStatusBadge.vue'
 import WbsChildTable from './WbsChildTable.vue'
+import WbsDepEditor from './WbsDepEditor.vue'
 import type { ChildRow } from './childRows'
 
 const props = defineProps<{ wi: WbsItem | null }>()
@@ -490,6 +510,15 @@ async function addComment() {
 // Reordering swaps the sequence numbers of two siblings; items sharing a
 // sequence number form a parallel grade and cannot be ordered against each
 // other, so the button does nothing there.
+const pendingDeps = computed(() => detail.value?.pending_deps ?? [])
+
+/** Prerequisites are staged in the editor and written here. */
+async function saveDeps(deps: number[]) {
+  const d = detail.value
+  if (!d) return
+  if (await run(() => patchWbsItem(d.wi_number, { depends_on: deps }))) await refresh()
+}
+
 /**
  * Push the whole child table in one request: field edits, the new order and any
  * new rows. One transaction on the server, so the scheduler never sees a

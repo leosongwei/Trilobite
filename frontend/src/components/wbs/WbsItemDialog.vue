@@ -91,6 +91,17 @@
             </span>
           </div>
 
+          <!-- prerequisites: only existing WIs can be picked here -->
+          <div class="form-row">
+            <label class="field-label">前置工作</label>
+            <WbsDepEditor
+              v-model="dependsOn"
+              :items="state.wbs.items"
+              :self="parentNum"
+              :readonly="false"
+            />
+          </div>
+
           <!-- children: every row is an atomic task by default -->
           <WbsChildTable v-model="childRows" />
         </template>
@@ -177,6 +188,7 @@ import { useStore } from '../../store'
 import type { WbsWriteResult } from '../../types'
 import WbsTemplateForm from './WbsTemplateForm.vue'
 import WbsChildTable from './WbsChildTable.vue'
+import WbsDepEditor from './WbsDepEditor.vue'
 import { childRowsToItems, type ChildRow } from './childRows'
 
 const props = defineProps<{
@@ -233,6 +245,8 @@ const seqInput = ref('')
 const isReview = ref(false)
 /** Sub-items of the WI being created; each row is an atomic task. */
 const childRows = ref<ChildRow[]>([])
+/** Prerequisites of the WI being created (existing WIs only). */
+const dependsOn = ref<number[]>([])
 const hasChildRows = computed(() => childRows.value.length > 0)
 
 const batchText = ref('')
@@ -263,6 +277,7 @@ watch(
     seqInput.value = ''
     isReview.value = false
     childRows.value = []
+    dependsOn.value = []
     batchText.value = ''
     error.value = ''
     templateId.value = templates.value[0]?.id ?? null
@@ -423,6 +438,7 @@ function itemPayload(): Record<string, unknown>[] {
         name: name.value.trim(),
         description: description.value,
         sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
+        depends_on: dependsOn.value,
         children: childRowsToItems(childRows.value),
       },
     ]
@@ -434,6 +450,7 @@ function itemPayload(): Record<string, unknown>[] {
       role: role.value.trim() || 'user',
       sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
       is_review_wi: isReview.value,
+      depends_on: dependsOn.value,
     },
   ]
 }

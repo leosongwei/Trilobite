@@ -253,6 +253,11 @@ export interface WbsItem {
   updated_at: number | null
   sessions: WbsSessionRef[]
   parallel_peers: number[]
+  /** WIs that must be closed before this one may run (a DAG over the tree). */
+  depends_on?: number[]
+  /** Prerequisites that are not finished yet (from the readiness pass). */
+  pending_deps?: number[]
+  deps_ok?: boolean
   ready: boolean
   // Detail endpoint only: subtree, comments and ancestor chain.
   children?: WbsItem[]

@@ -38,6 +38,13 @@
             <span class="name-text" :title="item.description || item.name">{{ item.name }}</span>
             <span v-if="!item.is_atomic" class="decomposed" title="分解节点，不可执行">分解</span>
             <span v-if="item.is_review_wi" class="review-mark" title="评审 WI">评审</span>
+            <span
+              v-if="item.depends_on?.length"
+              class="dep-mark"
+              :title="depTitle(item)"
+            >
+              前置 {{ item.depends_on.length }}
+            </span>
           </td>
           <td class="col-role">{{ roleLabel(item) }}</td>
           <td class="col-status">
@@ -111,6 +118,14 @@ const emit = defineEmits<{
   delete: [wi: number]
   openSession: [sessionId: string]
 }>()
+
+/** Why a WI with prerequisites is not running yet. */
+function depTitle(item: WbsItem): string {
+  const all = (item.depends_on ?? []).map((d) => `WI${String(d).padStart(5, '0')}`)
+  const pending = (item.pending_deps ?? []).map((d) => `WI${String(d).padStart(5, '0')}`)
+  const head = `前置工作：${all.join('、')}`
+  return pending.length ? `${head}\n还没完成：${pending.join('、')}` : head
+}
 
 /** A closed item can no longer be cancelled -- it gets a delete action instead. */
 function isTerminal(item: WbsItem): boolean {
@@ -254,6 +269,14 @@ function fmtTime(ts: number | null | undefined): string {
   color: var(--text-bright);
 }
 .decomposed,
+.dep-mark {
+  margin-left: 5px;
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: var(--chip-amber-bg);
+  color: var(--amber);
+}
 .review-mark {
   margin-left: 5px;
   font-size: 9px;

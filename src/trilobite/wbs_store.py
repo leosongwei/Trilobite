@@ -196,13 +196,38 @@ class WorkItemStore:
     # basic reads
     # ------------------------------------------------------------------
     def _rows(self) -> list[dict]:
-        return [dict(r) for r in self.db.conn.execute("SELECT * FROM work_items").fetchall()]
+        rows = [dict(r) for r in self.db.conn.execute("SELECT * FROM work_items").fetchall()]
+        return self._with_deps(rows)
+
+    def _with_deps(self, rows: list[dict]) -> list[dict]:
+        """Attach ``depends_on`` to every row in one query instead of one per row."""
+        if not rows:
+            return rows
+        deps: dict[int, list[int]] = {}
+        for row in self.db.conn.execute(
+            "SELECT wi_number, requires_wi FROM wi_deps ORDER BY requires_wi"
+        ).fetchall():
+            deps.setdefault(int(row["wi_number"]), []).append(int(row["requires_wi"]))
+        for row in rows:
+            row["depends_on"] = deps.get(int(row["wi_number"]), [])
+        return rows
+
+    def deps_of(self, wi: int) -> list[int]:
+        """WIs this one waits for (``depends_on``)."""
+        rows = self.db.conn.execute(
+            "SELECT requires_wi FROM wi_deps WHERE wi_number = ? ORDER BY requires_wi", (wi,)
+        ).fetchall()
+        return [int(r["requires_wi"]) for r in rows]
 
     def get(self, wi: int) -> dict | None:
         row = self.db.conn.execute(
             "SELECT * FROM work_items WHERE wi_number = ?", (wi,)
         ).fetchone()
-        return dict(row) if row else None
+        if row is None:
+            return None
+        data = dict(row)
+        data["depends_on"] = self.deps_of(int(data["wi_number"]))
+        return data
 
     def must_get(self, wi: int) -> dict:
         row = self.get(wi)
@@ -222,7 +247,7 @@ class WorkItemStore:
                 "ORDER BY sequence_num, wi_number",
                 (wi,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        return self._with_deps([dict(r) for r in rows])
 
     def subtree(self, wi: int, depth: int = MAX_DEPTH) -> dict:
         row = self.must_get(wi)
@@ -521,8 +546,16 @@ class WorkItemStore:
                         return False
             return True
 
+        def deps_ok(node: dict) -> bool:
+            """Every prerequisite (a WI anywhere in the tree) must be finished."""
+            for dep in node.get("depends_on") or []:
+                other = by_id.get(dep)
+                if other is None or other["status"] != STATUS_CLS:
+                    return False
+            return True
+
         def can_run(node: dict) -> bool:
-            if not prereq_ok(node):
+            if not prereq_ok(node) or not deps_ok(node):
                 return False
             parent = node["parent_wi"]
             seen = set()
@@ -549,7 +582,9 @@ class WorkItemStore:
             row["display"] = format_wi(row["wi_number"])
             row["is_atomic"] = row["wi_number"] not in children
             row["is_gate"] = (row["role"] or "") == USER_ROLE
-            row["prereq_ok"] = prereq_ok(row)
+            row["prereq_ok"] = prereq_ok(row) and deps_ok(row)
+            row["deps_ok"] = deps_ok(row)
+            row["pending_deps"] = self._missing_deps(row["wi_number"], by_id)
             row["can_run"] = can_run(row)
             if (
                 row["status"] == STATUS_ASN
@@ -606,6 +641,15 @@ class WorkItemStore:
             if row["status"] in (STATUS_ASN, STATUS_WRK) and row["is_atomic"] and row["role"]:
                 if self.working_dir_of(row["wi_number"]) is None:
                     issues.append({**row, "issue": "工作目录未知（无项目且未记录 work_dir）"})
+                cancelled = [
+                    format_wi(dep)
+                    for dep in row.get("depends_on") or []
+                    if (by_id.get(dep) or {}).get("status") == STATUS_CAN
+                ]
+                if cancelled:
+                    issues.append(
+                        {**row, "issue": f"前置工作已取消：{', '.join(cancelled)}——这个 WI 永远不会开跑"}
+                    )
         running.sort(key=lambda r: r["wi_number"])
         need_you.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
         queued.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
@@ -646,6 +690,7 @@ class WorkItemStore:
             seq = raw.get("seq", raw.get("sequence_num", raw.get("sequence")))
             review = raw.get("review", raw.get("is_review_wi"))
             children = raw.get("children") or raw.get("tasks") or []
+            depends_on = raw.get("depends_on", raw.get("deps"))
             role = (str(raw["role"]).strip() if raw.get("role") else None)
             if not children and not role:
                 # A leaf always runs as some role; an omitted role means "a
@@ -659,6 +704,7 @@ class WorkItemStore:
                 "seq": seq,
                 "is_review_wi": bool(review),
                 "children": children,
+                "depends_on": [parse_wi(d) for d in depends_on] if depends_on else [],
             }
             if spec["seq"] is not None:
                 try:
@@ -922,6 +968,16 @@ class WorkItemStore:
             ),
         )
         wi = int(cur.lastrowid)
+        depends_on = spec.get("depends_on") or []
+        if depends_on:
+            graph = self._dep_graph()
+            graph.setdefault(wi, [])
+            for dep in self._clean_depends(wi, depends_on, graph):
+                cur2 = self.db.conn.execute(
+                    "INSERT INTO wi_deps(wi_number, requires_wi, created_at) VALUES (?,?,?)",
+                    (wi, dep, ts),
+                )
+                graph[wi].append(dep)
         created = [wi]
         if has_children:
             child_seq = SEQ_STEP
@@ -961,6 +1017,100 @@ class WorkItemStore:
                 "review_result = NULL, attention = NULL, updated_at = ? WHERE wi_number = ?",
                 (now(), parent["wi_number"]),
             )
+
+    # ------------------------------------------------------------------
+    # dependencies (DAG on top of the tree)
+    # ------------------------------------------------------------------
+    def _dep_graph(self) -> dict[int, list[int]]:
+        graph: dict[int, list[int]] = {}
+        for row in self.db.conn.execute("SELECT wi_number, requires_wi FROM wi_deps").fetchall():
+            graph.setdefault(int(row["wi_number"]), []).append(int(row["requires_wi"]))
+        return graph
+
+    def _reachable(self, start: int, graph: dict[int, list[int]]) -> set[int]:
+        """Everything ``start`` waits for, directly or transitively."""
+        seen: set[int] = set()
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            for dep in graph.get(node, []):
+                if dep not in seen:
+                    seen.add(dep)
+                    stack.append(dep)
+        return seen
+
+    def _clean_depends(self, wi: int, depends_on: Any, graph: dict[int, list[int]]) -> list[int]:
+        """Validate a ``depends_on`` list against the DAG and return it normalised."""
+        if depends_on is None:
+            return []
+        if not isinstance(depends_on, (list, tuple)):
+            raise WbsError("Error: depends_on must be a list of WI numbers.")
+        cleaned: list[int] = []
+        for raw in depends_on:
+            dep = parse_wi(raw)
+            if dep == wi:
+                raise WbsError(f"Error: {format_wi(wi)} cannot depend on itself.")
+            if self.get(dep) is None:
+                raise WbsError(f"Error: prerequisite {format_wi(dep)} does not exist.")
+            if wi in self._reachable(dep, graph):
+                raise WbsError(
+                    f"Error: {format_wi(dep)} already depends on {format_wi(wi)}; "
+                    "adding it would make a cycle."
+                )
+            if dep not in cleaned:
+                cleaned.append(dep)
+        return sorted(cleaned)
+
+    def dependents_of(self, wi: int) -> list[int]:
+        """WIs waiting on this one."""
+        rows = self.db.conn.execute(
+            "SELECT wi_number FROM wi_deps WHERE requires_wi = ? ORDER BY wi_number", (wi,)
+        ).fetchall()
+        return [int(r["wi_number"]) for r in rows]
+
+    def set_deps(self, wi: int, depends_on: Any = None, add: Any = None, remove: Any = None,
+                 author: str = "user") -> list[int]:
+        """Replace or edit the prerequisite list of one WI (single transaction)."""
+        row = self.must_get(wi)
+        graph = self._dep_graph()
+        if depends_on is not None:
+            wanted = self._clean_depends(wi, depends_on, graph)
+        else:
+            wanted = sorted(graph.get(wi, []))
+            for raw in add or []:
+                wanted = self._clean_depends(wi, [*wanted, raw], graph)
+            if remove:
+                dropped = {parse_wi(r) for r in remove}
+                wanted = [dep for dep in wanted if dep not in dropped]
+        current = sorted(graph.get(wi, []))
+        if wanted == current:
+            return current
+        with self.db.transaction():
+            ts = now()
+            self.db.conn.execute("DELETE FROM wi_deps WHERE wi_number = ?", (wi,))
+            for dep in wanted:
+                self.db.conn.execute(
+                    "INSERT INTO wi_deps(wi_number, requires_wi, created_at) VALUES (?,?,?)",
+                    (wi, dep, ts),
+                )
+            self._bump()
+            self.add_event(wi, None, "deps", {"depends_on": wanted, "was": current})
+        # A changed dependency can change what is runnable right now.
+        self._settle_ready()
+        return wanted
+
+    def _settle_ready(self) -> None:
+        """Nothing to persist: readiness is derived. Kept for symmetry with _settle."""
+        return None
+
+    def _missing_deps(self, wi: int, rows: dict[int, dict]) -> list[int]:
+        """Prerequisites of ``wi`` that are not finished yet."""
+        pending: list[int] = []
+        for dep in self.deps_of(wi):
+            row = rows.get(dep)
+            if row is not None and row["status"] != STATUS_CLS:
+                pending.append(dep)
+        return pending
 
     # ------------------------------------------------------------------
     # batch child save

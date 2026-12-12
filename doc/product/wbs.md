@@ -10,6 +10,7 @@
 |---|---|
 | `work_items` | 树本身：`wi_number`（自增，显示 `WI00123`）、`parent_wi`（**永不 UPDATE**，结构上不可能成环）、`sequence_num`、`name`、`description`、`role`、`lane`、`status`、`is_review_wi`、`review_result`、`project_id`、`work_dir`、`iteration`/`iteration_of`、`attention`/`attempts`/`last_error`、时间戳 |
 | `wi_notes` | 只追加的备注（作者 / 类型 / 文本 / 时间） |
+| `wi_deps` | 前置工作：`(wi_number, requires_wi)`，两端 `ON DELETE CASCADE`（schema v2） |
 | `wi_lane_sessions` | `(owner_wi, lane) -> session_id` 映射 + 状态机（idle/assigned/running/stalled/stopped）、`current_wi`、`nudges`。顶层任务列表用 `owner_wi = 0` |
 | `wbs_meta` | 运行时开关：`scheduler_enabled`、`version_counter`（前端轮询的版本号） |
 | `wbs_events` | 调度决策/状态迁移审计日志（保留最近 5000 行） |
@@ -26,6 +27,7 @@
 - **序号**：`sequence_num` 是执行档位，档内全部终态后下一档才开始。默认步长 100，插到中间时在缝隙里取号，缝隙不够就整层重排（同序号的并行档保持成组，不会被拆散）。
 - **lane（并行通道，agent 侧概念）**：`lane` 缺省等于 `role`。**同一序号 + 不同 lane = 同时跑**（各自的会话）；同 lane 串行。同 owner 同 lane 的所有 WI 复用同一个会话，所以评审者天然带着上一轮的上下文；跨 owner 不复用（上下文隔离）。一个 lane 只能属于一个 role。**界面不呈现也不让用户填 lane**：用户说"这几个同时做"，由 agent 用同序号 + 各自 lane 表达；`wbs get`/`list` 对 agent 可见。
 - **项目**：一棵 WI 树整棵属于一个项目（`projects.json` 的 id/name/working_dir），只有**顶层**能选，子 WI 恒继承父的。创建时 `project` 接受完整 id / 唯一前缀 / 精确名字；歧义或未知会报错并列出候选。**未指定时顶层 WI 自动加入调用方所在的项目**——`wbs create` / `template.apply` 取调用会话 `session.json` 的 `project_id`，UI 创建对话框取**当前会话所属项目**（侧边栏 session 所在项目，没有才退回 WorkItems 顶栏的项目过滤器——那个只是浏览过滤，常是「全部项目」），所以从某个项目的会话里建任务不会掉成无项目。项目被删后 `project_id` 被 reconcile 清空，不影响仍能跑的会话。
+- **前置工作（`depends_on`）**：树之外还有一层 DAG —— 一个 WI 可以等任意几个 WI 完成（`wi_deps` 表，双向 `ON DELETE CASCADE`）。判定：**列表里每个 WI 都 `CLS`** 才算满足，否则不派发；前置被取消（`CAN`）时该项永远不会跑，待办的「问题」里会点名。允许跨树、跨项目；自己、不存在的 WI、会形成环的依赖都被拒绝（`Error: … 会形成循环`）。前置只影响派发，不影响闸口/人工项在待办里的出现时机（同样要等前置）。UI 上表格/树给带前置的行加「前置 N」琥珀标，tooltip 列出全部前置与还没完成的那几个。
 - **person 闸口**：`role = "user"` 的 WI 永不派发，进待办等人处理；它让所在档在人工处理前不算完成，从而阻塞更大的序号。
 - **评审与迭代**：评审 WI 用 `review` 关闭（通过/驳回）。驳回时把"上一评审之后到本评审"这一段的每一项整棵复制到后面（`iteration + 1`，名字后缀 `-iter N`，驳回意见写进第一项的 description），其后的兄弟序号顺延，评审 WI 自身 `CLS(rejected)`。
 - **顺序/并行判定**递归到每一层祖先：一个叶子可派发 = 自己与所有祖先的"更小序号档已全终态、同档同 lane 更早的项已终态"成立，且同 lane 没有在跑的项。
@@ -69,11 +71,11 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 
 ## API
 
-`/api/wbs` 下：`GET /state?since=`（版本号 + 调度开关 + `db_health` + 并发计数）、`POST /scheduler`、`GET /items`、`GET /tree`、`GET /items/{wi}`、`POST /items`、`POST /items/{wi}/children`、`POST /items/tree`、`PATCH /items/{wi}`、`POST /items/{wi}/move`、`POST /items/{wi}/close`、`/cancel`、`/review`、`/retry`、`/comments`、`DELETE /items/{wi}`、`PUT /items/{wi}/children`（整张子任务表一次提交：改名/描述/角色 + 顺序 + 新行）、`GET /todo`、`GET /events`、`GET /projects`、`GET /templates`、`POST /templates/{id}/apply`。前端 3 秒轮询 `/state`，版本变了才拉全量。
+`/api/wbs` 下：`GET /state?since=`（版本号 + 调度开关 + `db_health` + 并发计数）、`POST /scheduler`、`GET /items`、`GET /tree`、`GET /items/{wi}`、`POST /items`、`POST /items/{wi}/children`、`POST /items/tree`、`PATCH /items/{wi}`、`POST /items/{wi}/move`、`POST /items/{wi}/close`、`/cancel`、`/review`、`/retry`、`/comments`、`DELETE /items/{wi}`、`PUT /items/{wi}/children`（整张子任务表一次提交：改名/描述/角色 + 顺序 + 新行）、`GET /todo`、`GET /events`、`GET /projects`、`GET /templates`、`POST /templates/{id}/apply`。前端 3 秒轮询 `/state`，版本变了才拉全量。`PATCH /items/{wi}` 带 `depends_on` 时走 `set_deps`（环检测），`create` 的节点里也接受 `depends_on`（只能引用已存在的 WI）。
 
 ## 前端
 
-`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅；过滤器 chip 区，`[+]` 里可勾「非」取反——`状态 ≠ CLS` 即未完成——多项之间是 AND），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转；行内按钮：详情、未终态给「取消」、已终态给「删除」）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 排队中 + issues）、`WbsDetailDrawer`（右侧抽屉，**左边缘可拖动改宽度**、记 localStorage；字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置，提交即写入——没有 dry run 确认步；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（**唯一的子任务编辑器，创建对话框与详情抽屉共用**：已存在的子 WI 以只读行列在上方（序号/状态/会话，ASN 行可 ↑↓ 调序与「移动」），下面逐行输入新子任务（名称/描述/角色/序号/评审），角色留空即 `user`；抽屉里**所有改动都是本地草稿**：每格默认只读，**双击才进入编辑**，编辑时格尾出现绿色 ✅（确认这一格进草稿）与灰色 ↩（放弃这一格）；改过的格子与行带黄框，表头显示「未保存」。↑↓ 调序、新增行同样只改本地，底部【保存】才把整张表一次写完 —— 建树时则随底部的【创建】一并写入；抽屉里另有【添加子任务（详细）】，关掉抽屉改用完整创建对话框、以该 WI 为父——这是加分解节点（非原子子任务）的唯一入口）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
+`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅；过滤器 chip 区，`[+]` 里可勾「非」取反——`状态 ≠ CLS` 即未完成——多项之间是 AND），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转；行内按钮：详情、未终态给「取消」、已终态给「删除」）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 排队中 + issues）、`WbsDetailDrawer`（右侧抽屉，**左边缘可拖动改宽度**、记 localStorage；字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置，提交即写入——没有 dry run 确认步；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（**唯一的子任务编辑器，创建对话框与详情抽屉共用**：已存在的子 WI 以只读行列在上方（序号/状态/会话，ASN 行可 ↑↓ 调序与「移动」），下面逐行输入新子任务（名称/描述/角色/序号/评审），角色留空即 `user`；抽屉里**所有改动都是本地草稿**：每格默认只读，**双击才进入编辑**，编辑时格尾出现绿色 ✅（确认这一格进草稿）与灰色 ↩（放弃这一格）；改过的格子与行带黄框，表头显示「未保存」。↑↓ 调序、新增行同样只改本地，底部【保存】才把整张表一次写完 —— 建树时则随底部的【创建】一并写入；抽屉里另有【添加子任务（详细）】，关掉抽屉改用完整创建对话框、以该 WI 为父——这是加分解节点（非原子子任务）的唯一入口）、`WbsTemplateForm`、`WbsStatusBadge`、`WbsDepEditor`（前置工作编辑：chip 列表 + 可删除，创建对话框里是纯 v-model、详情抽屉里带自己的【保存前置】）、`WbsItemSearch`（可复用 WI 搜索框，语言与过滤器一致）、`itemFilter.ts`（过滤器模型与 `matchesFilters`，顶栏与搜索框共用）。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
 
 ## 代码
 

@@ -29,6 +29,9 @@
         </span>
         <span v-else class="tree-role muted">分解</span>
         <WbsStatusBadge :status="row.item.status" :review-result="row.item.review_result" :attention="row.item.attention" />
+        <span v-if="row.item.depends_on?.length" class="tree-dep" :title="depTitle(row.item)">
+          前置 {{ row.item.depends_on.length }}
+        </span>
         <span class="tree-seq mono">{{ row.item.sequence_num }}</span>
         <span class="tree-actions">
           <button class="row-btn" title="详情" @click.stop="emit('select', row.item.wi_number)">
@@ -79,6 +82,14 @@ const emit = defineEmits<{
   cancel: [wi: number]
   delete: [wi: number]
 }>()
+
+/** Why a WI with prerequisites is not running yet. */
+function depTitle(item: WbsItem): string {
+  const all = (item.depends_on ?? []).map((d) => `WI${String(d).padStart(5, '0')}`)
+  const pending = (item.pending_deps ?? []).map((d) => `WI${String(d).padStart(5, '0')}`)
+  const head = `前置工作：${all.join('、')}`
+  return pending.length ? `${head}\n还没完成：${pending.join('、')}` : head
+}
 
 /** A closed item can no longer be cancelled -- it gets a delete action instead. */
 function isTerminal(item: WbsItem): boolean {
@@ -238,6 +249,14 @@ function isTodo(item: WbsItem): boolean {
 .tree-role.muted {
   background: none;
   color: var(--text-ghost);
+}
+.tree-dep {
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: var(--chip-amber-bg);
+  color: var(--amber);
+  flex-shrink: 0;
 }
 .tree-seq {
   color: var(--text-ghost);

@@ -55,7 +55,7 @@
       <div class="wbs-left">
         <div class="filters">
           <span v-for="(f, i) in filters" :key="i" class="chip">
-            <span class="chip-label">{{ filterLabel(f) }}</span>
+            <span class="chip-label">{{ chipLabel(f) }}</span>
             <button class="chip-x" title="移除" @click="removeFilter(i)"><span class="ms ms-close"></span></button>
           </span>
           <button class="chip-add" title="添加过滤器" @click="addOpen = !addOpen">
@@ -152,6 +152,13 @@ import WbsTreeView from './wbs/WbsTreeView.vue'
 import WbsTodoPanel from './wbs/WbsTodoPanel.vue'
 import WbsDetailDrawer from './wbs/WbsDetailDrawer.vue'
 import WbsItemDialog from './wbs/WbsItemDialog.vue'
+import {
+  filterLabel,
+  matchesFilters,
+  STATUSES,
+  type Filter,
+  type FilterType,
+} from './wbs/itemFilter'
 
 const {
   state,
@@ -166,16 +173,6 @@ const {
   retryWbsItem,
 } = useStore()
 
-type FilterType = 'name' | 'status' | 'role' | 'project'
-
-interface Filter {
-  type: FilterType
-  value: string
-  /** Keep the items that do *not* match (「状态 ≠ CLS」 = 未完成的). */
-  negate: boolean
-}
-
-const STATUSES = ['ASN', 'WRK', 'CLS', 'CAN']
 const FILTER_KEY = 'trilobite.wbs.filters'
 const TAB_KEY = 'trilobite.wbs.tab'
 
@@ -270,47 +267,11 @@ const emptyText = computed(() =>
 const filtered = computed<WbsItem[]>(() => {
   let rows = state.wbs.items
   if (projectFilter.value) rows = rows.filter((i) => i.project_id === projectFilter.value)
-  for (const f of filters.value) {
-    const v = f.value.trim()
-    if (!v) continue
-    const lower = v.toLowerCase()
-    rows = rows.filter((item) => {
-      let hit: boolean
-      switch (f.type) {
-        case 'name':
-          hit = item.name.toLowerCase().includes(lower)
-          break
-        case 'status':
-          hit = item.status === v.toUpperCase()
-          break
-        case 'role':
-          hit = (item.role ?? '').toLowerCase() === lower
-          break
-        case 'project':
-          hit = item.project_id === v || (item.project_name ?? '').toLowerCase() === lower
-          break
-        default:
-          hit = true
-      }
-      return f.negate ? !hit : hit
-    })
-  }
-  return rows
+  return rows.filter((item) => matchesFilters(item, filters.value))
 })
 
-function filterLabel(f: Filter): string {
-  const names: Record<FilterType, string> = {
-    name: '名称包含',
-    status: '状态',
-    role: '角色',
-    project: '项目',
-  }
-  let value = f.value
-  if (f.type === 'project') {
-    value = state.wbs.projects.find((p) => p.id === f.value)?.name ?? f.value
-  }
-  if (!f.negate) return `${names[f.type]} ${value}`
-  return f.type === 'name' ? `名称不含 ${value}` : `${names[f.type]} ≠ ${value}`
+function chipLabel(f: Filter): string {
+  return filterLabel(f, (id) => state.wbs.projects.find((p) => p.id === id)?.name)
 }
 
 function addFilter() {

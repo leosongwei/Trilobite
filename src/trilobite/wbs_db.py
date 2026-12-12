@@ -25,7 +25,7 @@ from src.trilobite.config import get_config_dir
 
 _log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DB_FILENAME = "wbs.db"
 BACKUP_SLOTS = 3
 
@@ -102,7 +102,20 @@ CREATE TABLE wbs_events (
 CREATE INDEX idx_events_wi ON wbs_events(wi_number, id);
 """
 
-MIGRATIONS: dict[int, str] = {1: SCHEMA_V1}
+SCHEMA_V2 = """
+-- A WI may need other WIs to be finished first, across the tree: the work graph
+-- is a DAG on top of the parent/child tree. Cascading both ways keeps the table
+-- clean when a WI or its subtree is deleted.
+CREATE TABLE IF NOT EXISTS wi_deps (
+  wi_number   INTEGER NOT NULL REFERENCES work_items(wi_number) ON DELETE CASCADE,
+  requires_wi INTEGER NOT NULL REFERENCES work_items(wi_number) ON DELETE CASCADE,
+  created_at  REAL    NOT NULL,
+  PRIMARY KEY (wi_number, requires_wi)
+);
+CREATE INDEX IF NOT EXISTS idx_deps_requires ON wi_deps(requires_wi);
+"""
+
+MIGRATIONS: dict[int, str] = {1: SCHEMA_V1, 2: SCHEMA_V2}
 
 #: Business defaults written once when the meta table is created.
 META_DEFAULTS = {"scheduler_enabled": "1", "version_counter": "0"}
