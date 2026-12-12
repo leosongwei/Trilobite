@@ -18,6 +18,16 @@
         <button class="secondary" @click="handleCreateChat">+ Chat</button>
         <button class="secondary" @click="handleCreateProject">+ Project</button>
       </div>
+      <div class="header-buttons">
+        <button
+          class="secondary"
+          :class="{ active: state.view === 'wbs' }"
+          title="Work Items（WBS 任务树）"
+          @click="openWbs"
+        >
+          WorkItems
+        </button>
+      </div>
     </div>
     <div class="sessions" :style="{ height: sessionsHeight + 'px' }">
       <template v-for="item in sessionRows" :key="item.key">
@@ -69,6 +79,10 @@
               @click.stop="toggleSessionChildren(item.session.id)"
             ></span>
             <span v-if="item.kind === 'session' && item.children.length && !isSessionExpanded(item.session.id)" class="child-count">{{ item.children.length }}</span>
+            <span v-if="item.session.wbs_role" class="wbs-role-badge" :title="wbsRoleTitle(item.session)">
+              {{ wbsRoleLabel(item.session) }}
+            </span>
+            <span v-if="item.session.wbs_current_wi" class="wbs-wi-badge">{{ formatWi(item.session.wbs_current_wi) }}</span>
             {{ item.session.name }}
           </span>
           <span class="delete" @click.stop="handleDelete(item.session.id)"><span class="ms ms-close"></span></span>
@@ -606,6 +620,29 @@ async function handleSelect(id: string) {
   emit('select')
 }
 
+// The Work Items panel replaces the chat in the main area; it is a view onto
+// the scheduler (not a session), so no session is selected or created here.
+function openWbs() {
+  state.view = 'wbs'
+  emit('select')
+}
+
+// Worker sessions are labelled with the role they serve plus the work item they
+// are currently on. The lane is an internal scheduling detail and stays out of
+// the UI.
+function wbsRoleLabel(s: Session): string {
+  return s.wbs_role || ''
+}
+
+function wbsRoleTitle(s: Session): string {
+  const owner = s.wbs_owner_wi ? ` · ${formatWi(s.wbs_owner_wi)}` : ''
+  return `WBS ${wbsRoleLabel(s)}${owner}`
+}
+
+function formatWi(wi: number): string {
+  return `WI${String(wi).padStart(5, '0')}`
+}
+
 // The header has a single working-directory field; the session/project name
 // defaults to it (both can be renamed later).
 async function handleCreate() {
@@ -989,4 +1026,33 @@ async function handleRemoveTreeDir(entry: DirEntry) {
 .modal-btn.primary:disabled { opacity: 0.5; cursor: default; }
 .modal-btn.secondary { background: var(--bg-input); color: var(--text); }
 .modal-btn.secondary:hover { background: var(--bg-input-hover); }
+
+/* WBS worker session badges: the role served and the work item in
+   progress, matching the subagent badge's compact look. */
+.session-item .wbs-role-badge {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: var(--chip-blue-bg);
+  color: var(--accent-soft);
+  flex-shrink: 0;
+}
+.session-item .wbs-wi-badge {
+  font-size: 9px;
+  font-family: ui-monospace, monospace;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: var(--chip-green-bg);
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+/* WorkItems entry: the only button in its row, highlighted while the panel is
+   open. */
+.sidebar-header .header-buttons button.active {
+  background: var(--accent);
+  color: var(--text-contrast);
+}
+.sidebar-header .header-buttons button.active:hover { background: var(--accent-hover); }
 </style>

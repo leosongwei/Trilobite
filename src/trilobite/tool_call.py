@@ -35,7 +35,7 @@ FILE_TOOLS = frozenset({"read", "write", "edit", "glob", "grep"})
 # anything), task, and any tool added later -- may change files, so its
 # completion makes the frontend reload its file tree and the open file.
 NON_WRITING_TOOLS = frozenset({
-    "read", "glob", "grep", "TodoList", "skill", "sleep_until",
+    "read", "glob", "grep", "TodoList", "skill", "sleep_until", "wbs",
 })
 
 # Virtual tool: spawn one or more subagents to run in parallel. Only exposed by
@@ -195,6 +195,46 @@ SLEEP_UNTIL_DEF: dict = {
                 },
             },
             "required": ["until"],
+        },
+    },
+}
+
+
+# Virtual tool: the single entry point for work-item (WBS) operations. Like
+# ``task``/``sleep_until`` it only exists in the tool list the LLM sees; the
+# execution lives in Agent -> wbs_tools.dispatch(). The top-level schema stays
+# deliberately tiny (two keys): the sub-commands and their arguments are
+# learned on demand via ``{"cmd": "help"}``, so this definition never grows.
+WBS_TOOL_DEF: dict = {
+    "type": "function",
+    "function": {
+        "name": "wbs",
+        "description": (
+            "Work-item (WBS) operations: inspect and search items, create or "
+            "modify them, close your own task, apply YAML templates. Available "
+            "commands differ per session type -- call {\"cmd\":\"help\"} first, "
+            "and {\"cmd\":\"help\",\"args\":{\"cmd\":\"<command>\"}} for one "
+            "command's arguments and an example."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "cmd": {
+                    "type": "string",
+                    "description": (
+                        'command name, e.g. "get", "create", "complete"; '
+                        'use "help" when unsure'
+                    ),
+                },
+                "args": {
+                    "type": ["object", "array"],
+                    "description": (
+                        "free-form arguments for the command: an object of "
+                        "named args, or a positional list"
+                    ),
+                },
+            },
+            "required": ["cmd"],
         },
     },
 }

@@ -130,6 +130,13 @@ export interface Session {
   // sessions poll and kept live by the sleep_start/sleep_end SSE events.
   has_sleep?: boolean
   sleep_until?: number | null
+  // Work Items (WBS) link: an auto-created worker session carries the role and
+  // lane it serves, the work item whose lane session it is, and the item it is
+  // currently working on. Absent for ordinary user sessions.
+  wbs_role?: string | null
+  wbs_lane?: string | null
+  wbs_owner_wi?: number | null
+  wbs_current_wi?: number | null
 }
 
 export interface SessionInfo {
@@ -206,3 +213,119 @@ export interface DividerItem {
 }
 
 export type ChatItem = UserItem | TurnItem | ErrorItem | CompactItem | DividerItem
+
+// ── Work Items (WBS task tree) ──────────────────────────────────────────────
+// A task tree owned by the backend scheduler: work items (WI) are ordered,
+// nested tasks; a role/lane pair decides which auto-created session runs one.
+
+export interface WbsSessionRef {
+  role: string
+  lane: string
+  session_id: string
+  state: string
+  current_wi: number | null
+}
+
+export interface WbsItem {
+  wi_number: number
+  display: string
+  parent_wi: number | null
+  sequence_num: number
+  name: string
+  description: string
+  role: string | null
+  lane: string | null
+  lane_effective: string | null
+  status: 'ASN' | 'WRK' | 'CLS' | 'CAN'
+  is_atomic: boolean
+  is_review_wi: boolean
+  review_result: 'passed' | 'rejected' | null
+  project_id: string | null
+  project_name: string | null
+  iteration: number
+  iteration_of: number | null
+  attention: string | null
+  attempts: number
+  last_error: string | null
+  create_time: number | null
+  start_time: number | null
+  complete_time: number | null
+  updated_at: number | null
+  sessions: WbsSessionRef[]
+  parallel_peers: number[]
+  ready: boolean
+  // Detail endpoint only: subtree, comments and ancestor chain.
+  children?: WbsItem[]
+  notes?: WbsNote[]
+  lineage?: WbsItem[]
+}
+
+export interface WbsNote {
+  id: number
+  wi_number: number
+  author: string
+  kind: string
+  text: string
+  created_at: number
+}
+
+export interface WbsTodo {
+  need_you: WbsItem[]
+  running: WbsItem[]
+  gated: WbsItem[]
+  queued: WbsItem[]
+  issues: WbsItem[]
+}
+
+export interface WbsState {
+  version: number
+  scheduler_enabled: boolean
+  db_health: { status: string; detail: string; at: number }
+  todo_count: number
+  running_count: number
+  attention_count: number
+  auto_sessions: { running: number; limit: number; queued: number }
+}
+
+export interface WbsTemplateParam {
+  name: string
+  required: boolean
+  default: string | null
+  description: string
+}
+
+export interface WbsTemplate {
+  id: string
+  name: string
+  description: string
+  params: WbsTemplateParam[]
+  errors: string[]
+  node_count?: number
+}
+
+export interface WbsProject {
+  id: string
+  name: string
+  working_dir: string
+  wi_count: number
+  exists: boolean
+}
+
+export interface WbsEvent {
+  id: number
+  wi_number: number | null
+  session_id: string | null
+  type: string
+  payload: string | null
+  created_at: number
+}
+
+/** Result of a create/update/move call (a dry run reports the plan instead). */
+export interface WbsWriteResult {
+  created?: number[]
+  root_wi?: number
+  renumbered?: boolean
+  dry_run?: boolean
+  planned?: unknown[]
+  renumber?: unknown[]
+}

@@ -1,4 +1,19 @@
-import type { Session, SessionInfo, HistoryMessage, SSEEvent, DiffRow, Project, ModelOption } from './types'
+import type {
+  Session,
+  SessionInfo,
+  HistoryMessage,
+  SSEEvent,
+  DiffRow,
+  Project,
+  ModelOption,
+  WbsState,
+  WbsItem,
+  WbsTodo,
+  WbsEvent,
+  WbsProject,
+  WbsTemplate,
+  WbsWriteResult,
+} from './types'
 
 export interface ImageAttachment {
   mime_type: string
@@ -376,4 +391,178 @@ export function saveFile(id: string, path: string, content: string): Promise<{ o
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path, content }),
   })
+}
+
+// ── Work Items (WBS) ────────────────────────────────────────────────────────
+
+async function wbsRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await authFetch(url, init)
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || 'Request failed')
+  }
+  return res.json()
+}
+
+function wbsJson(method: string, body: unknown): RequestInit {
+  return {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }
+}
+
+// Query strings drop unset filters so the backend sees its own defaults;
+// array-ish values (status) are passed through as the comma string the
+// endpoint expects.
+function wbsQuery(params: Record<string, string | number | boolean | null | undefined>): string {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v === null || v === undefined || v === '') continue
+    q.set(k, String(v))
+  }
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
+
+export function getWbsState(since?: number): Promise<WbsState> {
+  return wbsRequest(`/api/wbs/state${wbsQuery({ since })}`)
+}
+
+export async function setWbsScheduler(enabled: boolean): Promise<void> {
+  await wbsRequest('/api/wbs/scheduler', wbsJson('POST', { enabled }))
+}
+
+export interface WbsItemFilter {
+  name?: string
+  /** One status or several comma-separated ('ASN,WRK'). */
+  status?: string
+  role?: string
+  lane?: string
+  project?: string
+  parent_wi?: number
+  is_atomic?: boolean
+  limit?: number
+  offset?: number
+}
+
+export function getWbsItems(filter: WbsItemFilter = {}): Promise<WbsItem[]> {
+  return wbsRequest(`/api/wbs/items${wbsQuery({ ...filter })}`)
+}
+
+export function getWbsTree(
+  opts: { project_id?: string; root_wi?: number; depth?: number } = {},
+): Promise<WbsItem[]> {
+  return wbsRequest(`/api/wbs/tree${wbsQuery({ ...opts })}`)
+}
+
+export function getWbsItem(wi: number | string): Promise<WbsItem> {
+  return wbsRequest(`/api/wbs/items/${encode(String(wi))}`)
+}
+
+export interface WbsItemsBody {
+  parent_wi?: number | null
+  project?: string | null
+  place?: string
+  anchor?: number | null
+  items: unknown[]
+  dry_run?: boolean
+  work_dir?: string
+}
+
+export function createWbsItems(body: WbsItemsBody): Promise<WbsWriteResult> {
+  return wbsRequest('/api/wbs/items', wbsJson('POST', body))
+}
+
+export function createWbsTree(body: WbsItemsBody): Promise<WbsWriteResult> {
+  return wbsRequest('/api/wbs/items/tree', wbsJson('POST', body))
+}
+
+export function createWbsChildren(wi: number | string, body: WbsItemsBody): Promise<WbsWriteResult> {
+  return wbsRequest(`/api/wbs/items/${encode(String(wi))}/children`, wbsJson('POST', body))
+}
+
+export interface WbsUpdateBody {
+  name?: string
+  description?: string
+  role?: string
+  lane?: string
+  sequence_num?: number
+  project_id?: string
+  dry_run?: boolean
+}
+
+export function patchWbsItem(wi: number | string, body: WbsUpdateBody): Promise<WbsWriteResult> {
+  return wbsRequest(`/api/wbs/items/${encode(String(wi))}`, wbsJson('PATCH', body))
+}
+
+export function moveWbsItem(
+  wi: number | string,
+  body: { move_to: number; place?: string; anchor?: number | null; dry_run?: boolean },
+): Promise<WbsWriteResult> {
+  return wbsRequest(`/api/wbs/items/${encode(String(wi))}/move`, wbsJson('POST', body))
+}
+
+export function closeWbsItem(wi: number | string, notes?: string): Promise<WbsWriteResult> {
+  return wbsRequest(`/api/wbs/items/${encode(String(wi))}/close`, wbsJson('POST', { notes }))
+}
+
+export function cancelWbsItem(wi: number | string, notes?: string): Promise<WbsWriteResult> {
+  return wbsRequest(`/api/wbs/items/${encode(String(wi))}/cancel`, wbsJson('POST', { notes }))
+}
+
+export function reviewWbsItem(
+  wi: number | string,
+  passed: boolean,
+  notes?: string,
+): Promise<WbsWriteResult> {
+  return wbsRequest(
+    `/api/wbs/items/${encode(String(wi))}/review`,
+    wbsJson('POST', { passed, notes }),
+  )
+}
+
+export function retryWbsItem(wi: number | string): Promise<WbsWriteResult> {
+  return wbsRequest(`/api/wbs/items/${encode(String(wi))}/retry`, { method: 'POST' })
+}
+
+export async function commentWbsItem(wi: number | string, text: string): Promise<void> {
+  await wbsRequest(`/api/wbs/items/${encode(String(wi))}/comments`, wbsJson('POST', { text }))
+}
+
+export async function deleteWbsItem(wi: number | string): Promise<void> {
+  await wbsRequest(`/api/wbs/items/${encode(String(wi))}`, { method: 'DELETE' })
+}
+
+export function getWbsTodo(): Promise<WbsTodo> {
+  return wbsRequest('/api/wbs/todo')
+}
+
+export function getWbsEvents(limit?: number, wi?: number): Promise<WbsEvent[]> {
+  return wbsRequest(`/api/wbs/events${wbsQuery({ limit, wi })}`)
+}
+
+export function getWbsProjects(): Promise<WbsProject[]> {
+  return wbsRequest('/api/wbs/projects')
+}
+
+export function getWbsTemplates(): Promise<WbsTemplate[]> {
+  return wbsRequest('/api/wbs/templates')
+}
+
+// Template ids are paths (`builtin/feature`): the backend route keeps the
+// slashes, so only the remaining characters are escaped.
+export function applyWbsTemplate(
+  templateId: string,
+  body: {
+    values: Record<string, string>
+    parent_wi?: number | null
+    project?: string | null
+    place?: string
+    anchor?: number | null
+    dry_run?: boolean
+  },
+): Promise<WbsWriteResult> {
+  const path = templateId.split('/').map(encodeURIComponent).join('/')
+  return wbsRequest(`/api/wbs/templates/${path}/apply`, wbsJson('POST', body))
 }
