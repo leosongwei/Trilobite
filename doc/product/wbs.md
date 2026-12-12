@@ -32,6 +32,8 @@
 
 ## 会话
 
+**调度默认开启**（`wbs_meta.scheduler_enabled` 缺省为 `1`）：建了 WI 就会按序号派发，顶栏开关用于暂停派发（进行中的 run 不被打断）。
+
 调度器为 `(owner, lane)` 懒创建会话（普通会话目录，`session.json` 带 `wbs_role` / `wbs_lane` / `wbs_owner_wi`）。工作目录取项目的 `working_dir`，无项目时用根 WI 记下的 `work_dir`（创建时取自调用会话），都没有就报 `attention='error'` 不派发。WBS 会话的权限是 `WbsAgentPermission`：全量文件工具 + `task`（可派生 subagent）+ `wbs` 工具，**没有** `sleep_until`。
 
 run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `attention='stalled'` 等人处理。用户点"停止"会把该 WI 标 `interrupted` 并把 lane 置 `stopped`，不会被自动催活。

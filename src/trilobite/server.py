@@ -234,8 +234,8 @@ async def startup():
     timer_service.load_all()
     timer_service.start()
 
-    # Work items: open/repair the database, then start the scheduler. The
-    # scheduler is paused by default (scheduler_enabled lives in the db).
+    # Work items: open/repair the database, then start the scheduler. It runs
+    # by default; the pause switch lives in the db (scheduler_enabled).
     db, wbs_health = open_database()
     wbs_store = WorkItemStore(db, list_projects=lambda: load_projects(get_sessions_dir()))
     wi_templates.ensure_template_dir()

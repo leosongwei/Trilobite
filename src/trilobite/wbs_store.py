@@ -138,7 +138,8 @@ class WorkItemStore:
             self._bump()
 
     def scheduler_enabled(self) -> bool:
-        return (self._meta("scheduler_enabled") or "0") == "1"
+        # Enabled unless someone explicitly paused it.
+        return (self._meta("scheduler_enabled") or "1") == "1"
 
     def set_scheduler_enabled(self, enabled: bool) -> None:
         with self.db.transaction():

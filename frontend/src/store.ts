@@ -84,7 +84,9 @@ const state = reactive<State>({
   view: 'chat',
   wbs: {
     version: -1,
-    enabled: false,
+    // Matches the backend default (scheduler_enabled=1) so the toggle does not
+    // flash "暂停" before the first /state response lands.
+    enabled: true,
     dbHealth: null,
     items: [],
     todo: null,

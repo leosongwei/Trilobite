@@ -105,7 +105,7 @@ CREATE INDEX idx_events_wi ON wbs_events(wi_number, id);
 MIGRATIONS: dict[int, str] = {1: SCHEMA_V1}
 
 #: Business defaults written once when the meta table is created.
-META_DEFAULTS = {"scheduler_enabled": "0", "version_counter": "0"}
+META_DEFAULTS = {"scheduler_enabled": "1", "version_counter": "0"}
 
 
 def get_wbs_db_path() -> Path:
