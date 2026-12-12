@@ -35,39 +35,42 @@
         v-for="(row, i) in live"
         :key="row.item.wi_number"
         class="ct-row live-row"
-        :class="{ parallel: row.item.parallel_peers.length > 0, touched: row.touched }"
-        @click="emit('select', row.item.wi_number)"
+        :class="{ parallel: row.item.parallel_peers.length > 0, touched: rowDirty(row) }"
+        @click="openRow(row)"
       >
         <span class="mono ct-dim">
           <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="与同序号任务并行">∥</span>{{ row.item.sequence_num }}
         </span>
-        <input
-          v-model="row.name"
-          class="input small"
-          maxlength="200"
-          :title="row.item.name"
-          @click.stop
-          @input="touchLive(row)"
-        />
-        <input
-          v-model="row.description"
-          class="input small"
-          maxlength="2000"
-          placeholder="描述（可选）"
-          :title="row.description"
-          @click.stop
-          @input="touchLive(row)"
-        />
-        <input
-          v-model="row.role"
-          class="input small"
-          :list="roleEditable(row.item) ? 'wbs-role-presets' : undefined"
-          :placeholder="row.item.is_atomic ? 'user' : '-'"
-          :disabled="!roleEditable(row.item)"
-          :title="roleEditable(row.item) ? '角色' : '只有待派发（ASN）的原子任务能改角色'"
-          @click.stop
-          @input="touchLive(row)"
-        />
+        <div
+          v-for="field in FIELDS"
+          :key="field"
+          class="ct-cell"
+          :class="{ dirty: cellDirty(row, field), locked: field === 'role' && !roleEditable(row.item) }"
+        >
+          <template v-if="isEditing(row, field)">
+            <input
+              :ref="focusEditor"
+              v-model="temp"
+              class="input small ct-editor"
+              :maxlength="field === 'name' ? 200 : 2000"
+              :list="field === 'role' ? 'wbs-role-presets' : undefined"
+              @click.stop
+              @keydown.enter.prevent="confirmCell"
+              @keydown.esc.prevent="cancelCell"
+            />
+            <button class="ct-ok" title="确认这一格的修改" @click.stop="confirmCell"><span class="ms ms-check"></span></button>
+            <button class="ct-undo" title="取消这一格的修改" @click.stop="cancelCell"><span class="ms ms-back"></span></button>
+          </template>
+          <span
+            v-else
+            class="ct-value"
+            :class="{ empty: !row[field].trim() }"
+            :title="cellTitle(row, field)"
+            @dblclick.stop="startCell(row, field)"
+          >
+            {{ cellText(row, field) }}
+          </span>
+        </div>
         <span class="ct-mid ct-dim">{{ row.item.is_review_wi ? '✓' : '' }}</span>
         <span>
           <WbsStatusBadge
@@ -203,7 +206,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch, type ComponentPublicInstance } from 'vue'
 import type { WbsItem } from '../../types'
 import WbsStatusBadge from './WbsStatusBadge.vue'
 import { emptyChildRow, type ChildRow } from './childRows'
@@ -254,6 +257,72 @@ const rows = computed(() => props.modelValue)
 const isLive = computed(() => props.existing.length > 0)
 
 const live = ref<LiveRow[]>([])
+
+/** Editable cells of an existing row; each one commits on its own ✅. */
+type Field = 'name' | 'description' | 'role'
+const FIELDS: Field[] = ['name', 'description', 'role']
+
+const editing = ref<{ wi: number; field: Field } | null>(null)
+const temp = ref('')
+/** The single open cell editor gets focus + its text selected. */
+function focusEditor(el: Element | ComponentPublicInstance | null) {
+  const input = el as HTMLInputElement | null
+  if (!input) return
+  nextTick(() => {
+    input.focus()
+    input.select()
+  })
+}
+
+function isEditing(row: LiveRow, field: Field): boolean {
+  return editing.value?.wi === row.item.wi_number && editing.value?.field === field
+}
+
+function cellText(row: LiveRow, field: Field): string {
+  const value = row[field].trim()
+  if (value) return value
+  if (field === 'role') return row.item.is_atomic ? 'user' : '（分解节点）'
+  return field === 'description' ? '（无描述）' : '（未命名）'
+}
+
+function cellTitle(row: LiveRow, field: Field): string {
+  if (field === 'role' && !roleEditable(row.item)) {
+    return '只有待派发（ASN）的原子任务能改角色'
+  }
+  return `${row[field] || cellText(row, field)}\n双击编辑`
+}
+
+function cellDirty(row: LiveRow, field: Field): boolean {
+  const original =
+    field === 'name' ? row.item.name : field === 'role' ? (row.item.role ?? '') : (row.item.description ?? '')
+  return row[field] !== original
+}
+
+function startCell(row: LiveRow, field: Field) {
+  if (field === 'role' && !roleEditable(row.item)) return
+  editing.value = { wi: row.item.wi_number, field }
+  temp.value = row[field]
+}
+
+function findRow(wi: number): LiveRow | undefined {
+  return live.value.find((row) => row.item.wi_number === wi)
+}
+
+/** ✅ commits the cell into the local draft (still needs the bottom 保存). */
+function confirmCell() {
+  const target = editing.value
+  if (target) {
+    const row = findRow(target.wi)
+    if (row) row[target.field] = temp.value
+    if (row && target.field === 'name' && !temp.value.trim()) row.name = row.item.name
+  }
+  editing.value = null
+}
+
+/** ↩ drops this cell's edit. */
+function cancelCell() {
+  editing.value = null
+}
 
 function seed(row: WbsItem): LiveRow {
   return {
@@ -321,13 +390,21 @@ const dirty = computed(() => {
   if (!props.existing.length) return false
   const order = props.existing.map((item) => item.wi_number).join(',')
   if (live.value.map((row) => row.item.wi_number).join(',') !== order) return true
-  return live.value.some(
-    (row) =>
-      row.name !== row.item.name ||
-      row.description !== (row.item.description ?? '') ||
-      row.role !== (row.item.role ?? ''),
-  )
+  return live.value.some(rowDirty)
 })
+
+/**
+ * Clicking a row opens that WI -- but never while the table has unsaved edits,
+ * which would throw them away.
+ */
+function openRow(row: LiveRow) {
+  if (dirty.value) return
+  emit('select', row.item.wi_number)
+}
+
+function rowDirty(row: LiveRow): boolean {
+  return FIELDS.some((field) => cellDirty(row, field))
+}
 
 function roleEditable(item: WbsItem): boolean {
   return item.is_atomic && item.status === 'ASN'
@@ -350,10 +427,6 @@ function touch() {
   emitRows([...rows.value])
 }
 
-function touchLive(row: LiveRow) {
-  row.touched = true
-}
-
 function moveRow(index: number, dir: -1 | 1) {
   const next = [...live.value]
   const target = index + dir
@@ -364,6 +437,7 @@ function moveRow(index: number, dir: -1 | 1) {
 
 function reset() {
   live.value = props.existing.map(seed)
+  editing.value = null
   emitRows([])
 }
 
@@ -453,7 +527,60 @@ defineExpose({ errors })
   border-radius: 4px;
 }
 .ct-row.live-row.touched {
-  background: color-mix(in srgb, var(--amber) 8%, transparent);
+  background: color-mix(in srgb, var(--amber) 6%, transparent);
+}
+/* A cell is read-only until it is opened; a changed one keeps a yellow frame. */
+.ct-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 1px 3px;
+}
+.ct-cell.dirty {
+  border-color: var(--amber);
+}
+.ct-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+  flex: 1;
+  min-width: 0;
+}
+.ct-value.empty {
+  color: var(--text-ghost);
+  font-style: italic;
+}
+.ct-cell.locked .ct-value {
+  cursor: default;
+  color: var(--text-faint);
+}
+.ct-editor {
+  flex: 1;
+  min-width: 0;
+}
+.ct-ok,
+.ct-undo {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0 1px;
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.ct-ok {
+  color: var(--green, #4caf72);
+}
+.ct-undo {
+  color: var(--text-ghost);
+}
+.ct-ok:hover,
+.ct-undo:hover {
+  filter: brightness(1.3);
 }
 .ct-dim {
   color: var(--text-ghost);
