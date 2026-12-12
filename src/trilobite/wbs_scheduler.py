@@ -194,7 +194,10 @@ class WorkItemScheduler:
                 self.store.drop_lane_session(owner, lane)
         parent = self.store.get(owner) if owner else None
         base = f"{format_wi(owner)} {parent['name']}" if parent else "WBS"
-        name = f"{base} · {role}" + (f"/{lane}" if lane != role else "")
+        # The lane stays out of the display name: it is a scheduling detail,
+        # the role plus the current WI badge is what a user needs to tell
+        # sessions apart.
+        name = f"{base} · {role}"
         session_id, agent = self._create_session(
             name=name,
             working_dir=work_dir,

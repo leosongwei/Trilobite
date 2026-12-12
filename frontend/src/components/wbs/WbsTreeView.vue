@@ -25,7 +25,7 @@
           {{ row.item.name }}
         </span>
         <span v-if="row.item.role" class="tree-role" :title="`role ${row.item.role}`">
-          {{ row.item.role }}<span v-if="row.item.lane && row.item.lane !== row.item.role" class="lane-mark">#{{ row.item.lane }}</span>
+          {{ row.item.role }}
         </span>
         <span v-else class="tree-role muted">分解</span>
         <WbsStatusBadge :status="row.item.status" :review-result="row.item.review_result" :attention="row.item.attention" />
@@ -220,10 +220,6 @@ function isTodo(item: WbsItem): boolean {
 .tree-role.muted {
   background: none;
   color: var(--text-ghost);
-}
-.lane-mark {
-  color: var(--accent-soft);
-  margin-left: 2px;
 }
 .tree-seq {
   color: var(--text-ghost);

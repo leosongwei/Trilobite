@@ -57,14 +57,13 @@
               <span class="item-name" :title="item.description || item.name">{{ item.name }}</span>
             </div>
             <div class="item-meta">
-              <span v-if="item.lane_effective" class="item-role">#{{ item.lane_effective }}</span>
               <button
                 v-if="item.sessions.length"
                 class="session-link"
                 :title="`跳转到会话 ${item.sessions[0].session_id}`"
                 @click.stop="emit('openSession', item.sessions[0].session_id)"
               >
-                {{ item.sessions[0].lane }}/{{ item.sessions[0].state }}
+                {{ item.sessions[0].state }}
               </button>
               <span class="item-time">{{ duration(item.start_time) }}</span>
               <span v-if="item.parallel_peers.length" class="item-flag">并行</span>

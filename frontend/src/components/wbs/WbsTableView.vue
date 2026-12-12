@@ -55,7 +55,7 @@
               :title="`跳转到会话 ${item.sessions[0].session_id}`"
               @click.stop="emit('openSession', item.sessions[0].session_id)"
             >
-              {{ item.sessions[0].lane }}/{{ item.sessions[0].state }}
+              {{ item.sessions[0].state }}
             </button>
             <span v-else class="muted">-</span>
           </td>
@@ -141,8 +141,8 @@ function isTodo(item: WbsItem): boolean {
 }
 
 function roleLabel(item: WbsItem): string {
-  if (!item.role) return '-'
-  return item.lane && item.lane !== item.role ? `${item.role}/${item.lane}` : item.role
+  // lane is an internal scheduling detail: the UI shows the role only.
+  return item.role || '-'
 }
 
 function pad(n: number): string {

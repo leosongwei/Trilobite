@@ -627,12 +627,11 @@ function openWbs() {
   emit('select')
 }
 
-// Worker sessions are labelled with the role (and, when it differs, the lane)
-// they serve plus the work item they are currently on.
+// Worker sessions are labelled with the role they serve plus the work item they
+// are currently on. The lane is an internal scheduling detail and stays out of
+// the UI.
 function wbsRoleLabel(s: Session): string {
-  const role = s.wbs_role || ''
-  const lane = s.wbs_lane || role
-  return lane && lane !== role ? `${role}/${lane}` : role
+  return s.wbs_role || ''
 }
 
 function wbsRoleTitle(s: Session): string {
@@ -1028,7 +1027,7 @@ async function handleRemoveTreeDir(entry: DirEntry) {
 .modal-btn.secondary { background: var(--bg-input); color: var(--text); }
 .modal-btn.secondary:hover { background: var(--bg-input-hover); }
 
-/* WBS worker session badges: the role/lane served and the work item in
+/* WBS worker session badges: the role served and the work item in
    progress, matching the subagent badge's compact look. */
 .session-item .wbs-role-badge {
   font-size: 9px;

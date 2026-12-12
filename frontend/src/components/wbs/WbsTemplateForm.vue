@@ -64,7 +64,7 @@
             <span class="p-seq mono">{{ row.node.sequence_num }}</span>
             <span class="p-name">{{ row.node.name }}</span>
             <span v-if="row.node.role" class="p-role">
-              {{ row.node.role }}<span v-if="row.node.lane" class="lane-mark">#{{ row.node.lane }}</span>
+              {{ row.node.role }}
             </span>
             <span v-if="row.node.is_review_wi" class="p-review">评审</span>
           </div>
@@ -135,7 +135,6 @@ watch(
 interface PlannedNode {
   name: string
   role: string | null
-  lane: string | null
   sequence_num: number
   is_review_wi?: boolean
   children?: PlannedNode[]
@@ -405,10 +404,6 @@ async function apply() {
 .p-role {
   color: var(--text-muted);
   font-size: 10px;
-}
-.lane-mark {
-  color: var(--accent-soft);
-  margin-left: 2px;
 }
 .p-review {
   font-size: 9px;

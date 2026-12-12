@@ -67,7 +67,6 @@
               <option value="status">状态</option>
               <option value="role">角色</option>
               <option value="project">项目</option>
-              <option value="lane">lane</option>
             </select>
             <select v-if="newType === 'status'" v-model="newValue" class="select small">
               <option v-for="s in STATUSES" :key="s" :value="s">{{ s }}</option>
@@ -158,7 +157,7 @@ const {
   retryWbsItem,
 } = useStore()
 
-type FilterType = 'name' | 'status' | 'role' | 'project' | 'lane'
+type FilterType = 'name' | 'status' | 'role' | 'project'
 
 interface Filter {
   type: FilterType
@@ -271,8 +270,7 @@ const filtered = computed<WbsItem[]>(() => {
           return item.status === v.toUpperCase()
         case 'role':
           return (item.role ?? '').toLowerCase() === lower
-        case 'lane':
-          return (item.lane_effective ?? '').toLowerCase() === lower
+
         case 'project':
           return item.project_id === v || (item.project_name ?? '').toLowerCase() === lower
         default:
@@ -289,7 +287,6 @@ function filterLabel(f: Filter): string {
     status: '状态',
     role: '角色',
     project: '项目',
-    lane: 'lane',
   }
   let value = f.value
   if (f.type === 'project') {

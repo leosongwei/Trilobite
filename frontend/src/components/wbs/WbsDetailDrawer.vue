@@ -37,7 +37,6 @@
         <section class="block">
           <div class="fields">
             <div class="field"><label>角色</label><span>{{ detail.role || '-' }}</span></div>
-            <div class="field"><label>lane</label><span>{{ detail.lane_effective || '-' }}</span></div>
             <div class="field"><label>序号</label><span class="mono">{{ detail.sequence_num }}</span></div>
             <div class="field"><label>项目</label><span>{{ detail.project_name || '-' }}</span></div>
             <div class="field"><label>创建</label><span class="mono">{{ fmtTime(detail.create_time) }}</span></div>
@@ -82,7 +81,6 @@
             <textarea v-model="form.description" class="edit-area" maxlength="2000" rows="4" placeholder="描述"></textarea>
             <div v-if="detail.is_atomic" class="edit-row">
               <input v-model="form.role" class="edit-input small" placeholder="角色" />
-              <input v-model="form.lane" class="edit-input small" placeholder="lane（留空 = 角色）" />
               <input v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="序号" />
             </div>
           </template>
@@ -151,7 +149,7 @@
                 <span v-if="child.parallel_peers.length" class="parallel-mark">∥</span>{{ child.sequence_num }}
               </span>
               <span class="c-role">
-                {{ child.role || '-' }}<span v-if="child.lane && child.lane !== child.role" class="lane-mark">#{{ child.lane }}</span>
+                {{ child.role || '-' }}
               </span>
               <span class="c-wi mono">{{ child.display }}</span>
               <span class="c-name" :title="child.name">{{ child.name }}</span>
@@ -164,7 +162,7 @@
                   class="link mono"
                   @click.stop="emit('openSession', child.sessions[0].session_id)"
                 >
-                  {{ child.sessions[0].lane }}
+                  {{ child.sessions[0].role }}
                 </button>
                 <span v-else class="muted">-</span>
               </span>
@@ -296,7 +294,7 @@ const comment = ref('')
 const moving = ref<number | null>(null)
 const moveTarget = ref(0)
 
-const form = reactive({ name: '', description: '', role: '', lane: '', sequence_num: 0 })
+const form = reactive({ name: '', description: '', role: '', sequence_num: 0 })
 
 function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -381,7 +379,6 @@ function startEdit() {
   form.name = d.name
   form.description = d.description
   form.role = d.role ?? ''
-  form.lane = d.lane ?? ''
   form.sequence_num = d.sequence_num
   editing.value = true
 }
@@ -396,7 +393,6 @@ async function saveEdit() {
   const body: WbsUpdateBody = { name: form.name.trim(), description: form.description }
   if (d.is_atomic) {
     body.role = form.role.trim()
-    body.lane = form.lane.trim()
   }
   if (form.sequence_num !== d.sequence_num) body.sequence_num = form.sequence_num
   if (await run(() => patchWbsItem(d.wi_number, body))) editing.value = false
@@ -844,10 +840,6 @@ const lineageNodes = computed<WbsItem[]>(() => {
 .parallel-mark {
   color: var(--accent-link);
   margin-right: 2px;
-}
-.lane-mark {
-  color: var(--accent-soft);
-  margin-left: 2px;
 }
 .row-btn {
   background: none;

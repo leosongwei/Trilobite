@@ -76,10 +76,6 @@
             </div>
           </div>
           <div class="form-row">
-            <label class="field-label">lane</label>
-            <input v-model="lane" class="input small" placeholder="同名 lane 同会话、串行；留空 = 与角色同名" />
-          </div>
-          <div class="form-row">
             <label class="field-label">序号</label>
             <input v-model="seqInput" class="input small" :placeholder="suggestedSeq === null ? '' : String(suggestedSeq)" />
           </div>
@@ -93,7 +89,7 @@
         <!-- batch -->
         <template v-else-if="tab === 'batch'">
           <div class="batch-hint">
-            每行 <code>名称 | 角色 | 序号 | lane | review</code>，后三列可省略；序号留空按父下最大序号 +100 递增，显式写同序号即成为并行档。
+            每行 <code>名称 | 角色 | 序号 | review</code>，后三列可省略；序号留空按父下最大序号 +100 递增，写相同序号即让这几项同时开始。
           </div>
           <textarea
             v-model="batchText"
@@ -109,7 +105,6 @@
               <span class="b-name">{{ row.name || '（空名称）' }}</span>
               <span class="b-role">{{ row.role || '-' }}</span>
               <span class="b-seq mono">{{ row.seq ?? `自动 ${autoSeq(i)}` }}</span>
-              <span class="b-lane">{{ row.lane || '-' }}</span>
               <span v-if="row.review" class="b-review">评审</span>
               <span v-if="row.error" class="b-error">{{ row.error }}</span>
             </div>
@@ -172,7 +167,7 @@
               <span class="p-seq mono">{{ row.node.sequence_num }}</span>
               <span class="p-name">{{ row.node.name }}</span>
               <span v-if="row.node.role" class="p-role">
-                {{ row.node.role }}<span v-if="row.node.lane" class="lane-mark">#{{ row.node.lane }}</span>
+                {{ row.node.role }}
               </span>
               <span v-if="row.node.is_review_wi" class="p-review">评审</span>
             </div>
@@ -221,7 +216,6 @@ type Tab = 'blank' | 'batch' | 'template'
 interface BatchRow {
   name: string
   role: string
-  lane: string
   seq: number | null
   review: boolean
   error: string
@@ -230,7 +224,6 @@ interface BatchRow {
 interface PlannedNode {
   name: string
   role: string | null
-  lane: string | null
   sequence_num: number
   is_review_wi?: boolean
   children?: PlannedNode[]
@@ -245,7 +238,6 @@ const anchorInput = ref('')
 const name = ref('')
 const description = ref('')
 const role = ref('')
-const lane = ref('')
 const seqInput = ref('')
 const isReview = ref(false)
 
@@ -276,7 +268,6 @@ watch(
     name.value = ''
     description.value = ''
     role.value = ''
-    lane.value = ''
     seqInput.value = ''
     isReview.value = false
     batchText.value = ''
@@ -373,7 +364,7 @@ const conflictHint = computed<{ level: 'error' | 'info'; text: string } | null>(
   if (!hasChildren && parent.status === 'ASN') {
     return {
       level: 'info',
-      text: '添加后该 WI 变为非原子，角色、lane 与评审标记将被清除',
+      text: '添加后该 WI 变为非原子，角色与评审标记将被清除',
     }
   }
   if (hasChildren && parent.status === 'CLS') {
@@ -392,8 +383,7 @@ const batchRows = computed<BatchRow[]>(() => {
       name: parts[0] ?? '',
       role: parts[1] ?? '',
       seq: null,
-      lane: parts[3] ?? '',
-      review: /^(1|true|y|yes|review|是)$/i.test(parts[4] ?? ''),
+      review: /^(1|true|y|yes|review|是)$/i.test(parts[3] ?? ''),
       error: '',
     }
     if (!row.name) row.error = '缺少名称'
@@ -442,7 +432,6 @@ function itemPayload(): Record<string, unknown>[] {
     return batchRows.value.map((row) => ({
       name: row.name,
       role: row.role || null,
-      lane: row.lane || null,
       sequence_num: row.seq,
       is_review_wi: row.review,
     }))
@@ -453,7 +442,6 @@ function itemPayload(): Record<string, unknown>[] {
       name: name.value.trim(),
       description: description.value,
       role: role.value.trim() || null,
-      lane: lane.value.trim() || null,
       sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
       is_review_wi: isReview.value && !!role.value.trim(),
     },
@@ -790,11 +778,6 @@ function onApplied(result: WbsWriteResult) {
   color: var(--text-bright);
 }
 .b-role,
-.b-lane {
-  width: 70px;
-  color: var(--text-faint);
-  flex-shrink: 0;
-}
 .b-seq {
   width: 70px;
   color: var(--text-faint);
@@ -958,10 +941,6 @@ function onApplied(result: WbsWriteResult) {
 .p-role {
   color: var(--text-muted);
   font-size: 10px;
-}
-.lane-mark {
-  color: var(--accent-soft);
-  margin-left: 2px;
 }
 .p-review {
   font-size: 9px;
