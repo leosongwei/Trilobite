@@ -20,14 +20,6 @@
           </button>
           <button
             class="hbtn danger"
-            :disabled="busy || !wi || wi.status === 'CAN' || wi.status === 'CLS'"
-            title="取消 WI（级联未终态子孙）"
-            @click="cancelItem"
-          >
-            <span class="ms ms-close"></span>
-          </button>
-          <button
-            class="hbtn danger"
             :disabled="busy || !detail || hasRunning"
             :title="hasRunning ? '子树里有正在执行的任务，先取消或等它结束' : '递归删除整棵子树（含已完成的）'"
             @click="removeItem"
@@ -107,9 +99,18 @@
               </template>
               <template v-else>
                 <button class="act primary" :disabled="busy" @click="complete">完成</button>
-                <button class="act" :disabled="busy" @click="cancelItem">取消</button>
               </template>
             </template>
+            <!-- Soft cancel lives here for every non-terminal item (the header
+                 used to carry a second, easily confused × for it). -->
+            <button
+              v-if="detail.status !== 'CAN' && detail.status !== 'CLS'"
+              class="act"
+              :disabled="busy"
+              @click="cancelItem"
+            >
+              取消
+            </button>
             <button v-if="detail.attention" class="act" :disabled="busy" @click="retry">重试</button>
             <button
               v-if="detail.status === 'WRK' || detail.status === 'ASN'"
