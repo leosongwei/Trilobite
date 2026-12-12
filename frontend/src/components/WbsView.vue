@@ -90,6 +90,7 @@
           :empty-text="emptyText"
           @select="selectItem"
           @cancel="cancelItem"
+          @delete="deleteItem"
           @open-session="openSession"
         />
         <WbsTreeView
@@ -100,6 +101,7 @@
           :empty-text="emptyText"
           @select="selectItem"
           @cancel="cancelItem"
+          @delete="deleteItem"
         />
       </div>
 
@@ -154,6 +156,7 @@ const {
   setWbsScheduler,
   cancelWbsItem,
   closeWbsItem,
+  deleteWbsItem,
   reviewWbsItem,
   retryWbsItem,
 } = useStore()
@@ -374,6 +377,15 @@ function cancelItem(wi: number) {
   const item = state.wbs.items.find((i) => i.wi_number === wi)
   const label = item ? `${item.display}「${item.name}」` : `WI${wi}`
   void withBusy(() => cancelWbsItem(wi), `取消 ${label}？未完成的子任务会一起取消。`)
+}
+
+function deleteItem(wi: number) {
+  const item = state.wbs.items.find((i) => i.wi_number === wi)
+  const label = item ? `${item.display}「${item.name}」` : `WI${wi}`
+  void withBusy(
+    () => deleteWbsItem(wi),
+    `递归删除 ${label} 及其子树？\n已完成的任务也会一起删除，工作项的历史随之消失。`,
+  )
 }
 
 function complete(wi: number) {

@@ -35,9 +35,19 @@
             <span class="ms ms-description"></span>
           </button>
           <button
+            v-if="isTerminal(row.item)"
+            class="row-btn danger text"
+            title="递归删除（含已完成的子任务）"
+            :disabled="busy"
+            @click.stop="emit('delete', row.item.wi_number)"
+          >
+            删除
+          </button>
+          <button
+            v-else
             class="row-btn danger"
             title="取消 WI"
-            :disabled="busy || row.item.status === 'CAN' || row.item.status === 'CLS'"
+            :disabled="busy"
             @click.stop="emit('cancel', row.item.wi_number)"
           >
             <span class="ms ms-close"></span>
@@ -67,7 +77,13 @@ const props = withDefaults(
 const emit = defineEmits<{
   select: [wi: number]
   cancel: [wi: number]
+  delete: [wi: number]
 }>()
+
+/** A closed item can no longer be cancelled -- it gets a delete action instead. */
+function isTerminal(item: WbsItem): boolean {
+  return item.status === 'CLS' || item.status === 'CAN'
+}
 
 const STORAGE_KEY = 'trilobite.wbs.tree'
 
@@ -255,6 +271,10 @@ function isTodo(item: WbsItem): boolean {
 }
 .row-btn.danger:hover:not(:disabled) {
   color: var(--danger-text);
+}
+.row-btn.text {
+  font-size: 11px;
+  padding: 1px 2px;
 }
 .row-btn:disabled {
   opacity: 0.25;
