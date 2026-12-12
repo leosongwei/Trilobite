@@ -259,8 +259,7 @@ Rules:
 - A rejection needs actionable notes: they are what the next iteration reads.
 - You cannot create, modify or cancel WIs (`help` lists what you do have).
   Report structural problems in your notes / final message instead.
-- You may use `task` to fan out small read-only explorations, but the WI itself
-  stays your responsibility: a subagent cannot close it.
+- `task` is fine, but the WI stays yours: a subagent cannot close it.
 - `sleep_until` is not available to you.
 """
 
@@ -302,10 +301,6 @@ Current Task:
 Closing:
   完成后调用 wbs {{cmd:"complete", args:{{wi:{wi_raw}, notes:"…"}}}}；
   若这是评审 WI，改用 wbs {{cmd:"review", args:{{wi:{wi_raw}, passed:true|false, notes:"…"}}}}。
-
-Delegation (optional):
-  可并行拆分的探查可用 task 派生 subagent；它们看不到本会话历史，
-  prompt 必须自包含，结论以 <task_result> 回填。它们不能关闭 WI。
 </WI_scheduler>"""
 
 #: Sent when a run ends without closing its WI.
