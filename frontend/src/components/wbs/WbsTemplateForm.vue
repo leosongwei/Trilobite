@@ -30,46 +30,13 @@
       <div v-else class="tpl-hint">该模板没有参数</div>
 
       <div class="tpl-actions">
-        <button class="act primary" :disabled="readonly || busy || !!missing" @click="preview">
-          {{ previewResult ? '重新预览' : '预览' }}
-        </button>
-        <button
-          v-if="previewResult"
-          class="act primary"
-          :disabled="readonly || busy"
-          @click="apply"
-        >
-          确认写入
+        <button class="act primary" :disabled="readonly || busy || !!missing" @click="apply">
+          创建
         </button>
         <span v-if="missing" class="tpl-hint warn">缺少必填参数：{{ missing.join(', ') }}</span>
       </div>
 
       <div v-if="error" class="tpl-error banner">{{ error }}</div>
-
-      <div v-if="previewResult" class="preview">
-        <div class="preview-head">
-          <button class="preview-toggle" @click="previewOpen = !previewOpen">
-            <span class="ms ms-expand preview-arrow" :class="{ open: previewOpen }"></span>
-            结构预览（{{ plannedRows.length }} 个节点）
-          </button>
-          <span v-if="renumberCount" class="preview-warn">将重排 {{ renumberCount }} 个兄弟</span>
-        </div>
-        <div v-show="previewOpen" class="preview-body">
-          <div
-            v-for="(row, i) in plannedRows"
-            :key="i"
-            class="preview-row"
-            :style="{ paddingLeft: `${8 + row.depth * 16}px` }"
-          >
-            <span class="p-seq mono">{{ row.node.sequence_num }}</span>
-            <span class="p-name">{{ row.node.name }}</span>
-            <span v-if="row.node.role" class="p-role">
-              {{ row.node.role }}
-            </span>
-            <span v-if="row.node.is_review_wi" class="p-review">评审</span>
-          </div>
-        </div>
-      </div>
     </template>
   </div>
 </template>
@@ -97,8 +64,6 @@ const emit = defineEmits<{
 const { applyWbsTemplate } = useStore()
 
 const values = reactive<Record<string, string>>({})
-const previewResult = ref<WbsWriteResult | null>(null)
-const previewOpen = ref(true)
 const busy = ref(false)
 const error = ref('')
 
@@ -111,7 +76,6 @@ watch(
     for (const param of props.template?.params ?? []) {
       values[param.name] = param.default ?? ''
     }
-    previewResult.value = null
     error.value = ''
   },
   { immediate: true },
@@ -123,46 +87,6 @@ const missing = computed(() =>
     .map((p) => p.name),
 )
 
-// The preview belongs to the exact payload it was computed from.
-watch(
-  () =>
-    JSON.stringify([props.template?.id, props.parentWi, props.projectId, props.place, props.anchor, { ...values }]),
-  () => {
-    previewResult.value = null
-  },
-)
-
-interface PlannedNode {
-  name: string
-  role: string | null
-  sequence_num: number
-  is_review_wi?: boolean
-  children?: PlannedNode[]
-}
-
-interface PlannedRow {
-  node: PlannedNode
-  depth: number
-}
-
-function readPlanned(result: WbsWriteResult | null): PlannedNode[] {
-  return (result?.planned ?? []) as PlannedNode[]
-}
-
-const plannedRows = computed<PlannedRow[]>(() => {
-  const out: PlannedRow[] = []
-  const walk = (nodes: PlannedNode[], depth: number) => {
-    for (const node of nodes) {
-      out.push({ node, depth })
-      if (node.children?.length) walk(node.children, depth + 1)
-    }
-  }
-  walk(readPlanned(previewResult.value), 0)
-  return out
-})
-
-const renumberCount = computed(() => previewResult.value?.renumber?.length ?? 0)
-
 // The values the backend receives: blank optional params are dropped so the
 // template's own default applies.
 function filledValues(): Record<string, string> {
@@ -173,28 +97,13 @@ function filledValues(): Record<string, string> {
   return out
 }
 
-function body(dryRun: boolean) {
+function body() {
   return {
     values: filledValues(),
     parent_wi: props.parentWi,
     project: props.projectId,
     place: props.place,
     anchor: props.anchor,
-    dry_run: dryRun,
-  }
-}
-
-async function preview() {
-  if (!props.template || busy.value) return
-  busy.value = true
-  error.value = ''
-  try {
-    previewResult.value = await applyWbsTemplate(props.template.id, body(true))
-    previewOpen.value = true
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    busy.value = false
   }
 }
 
@@ -203,8 +112,7 @@ async function apply() {
   busy.value = true
   error.value = ''
   try {
-    const result = await applyWbsTemplate(props.template.id, body(false))
-    previewResult.value = null
+    const result = await applyWbsTemplate(props.template.id, body())
     emit('applied', result)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -337,84 +245,5 @@ async function apply() {
 .act:disabled {
   opacity: 0.45;
   cursor: default;
-}
-.preview {
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--bg-inset);
-}
-.preview-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--border-faint);
-}
-.preview-toggle {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: none;
-  border: none;
-  color: var(--text);
-  font-size: 11px;
-  font-family: inherit;
-  cursor: pointer;
-  padding: 0;
-}
-.preview-arrow {
-  font-size: 13px;
-  color: var(--text-muted);
-  transition: transform 0.12s;
-  /* ms-expand points down; rotate to point right when collapsed. */
-  transform: rotate(-90deg);
-}
-.preview-arrow.open {
-  transform: none;
-}
-.preview-warn {
-  font-size: 10px;
-  color: var(--amber);
-  margin-left: auto;
-}
-.preview-body {
-  max-height: 240px;
-  overflow-y: auto;
-  padding: 4px 0;
-}
-.preview-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  font-size: 11px;
-}
-.p-seq {
-  color: var(--text-faint);
-  width: 46px;
-  flex-shrink: 0;
-  text-align: right;
-}
-.p-name {
-  color: var(--text-bright);
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.p-role {
-  color: var(--text-muted);
-  font-size: 10px;
-}
-.p-review {
-  font-size: 9px;
-  padding: 0 4px;
-  border-radius: 2px;
-  background: var(--chip-blue-bg);
-  color: var(--accent-soft);
-}
-.mono {
-  font-family: ui-monospace, 'Cascadia Code', monospace;
 }
 </style>

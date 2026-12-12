@@ -156,44 +156,15 @@
           </div>
         </template>
 
-        <!-- dry-run preview (blank / batch) -->
-        <div v-if="tab !== 'template'" class="preview">
-          <div class="preview-head">
-            <button class="preview-toggle" :disabled="!previewResult" @click="previewOpen = !previewOpen">
-              <span class="ms ms-expand preview-arrow" :class="{ open: previewOpen && !!previewResult }"></span>
-              预览（dry run）
-            </button>
-            <span v-if="previewResult" class="preview-count">{{ plannedRows.length }} 个节点</span>
-            <span v-if="renumberCount" class="preview-warn">将重排 {{ renumberCount }} 个兄弟</span>
-          </div>
-          <div v-if="previewResult && previewOpen" class="preview-body">
-            <div
-              v-for="(row, i) in plannedRows"
-              :key="i"
-              class="preview-row"
-              :style="{ paddingLeft: `${8 + row.depth * 16}px` }"
-            >
-              <span class="p-seq mono">{{ row.node.sequence_num }}</span>
-              <span class="p-name">{{ row.node.name }}</span>
-              <span v-if="row.node.role" class="p-role">
-                {{ row.node.role }}
-              </span>
-              <span v-if="row.node.is_review_wi" class="p-review">评审</span>
-            </div>
-          </div>
-          <div v-else-if="!previewResult" class="preview-empty">先预览计划，确认后再写入</div>
-        </div>
-
         <div v-if="error" class="dlg-error">{{ error }}</div>
       </div>
 
       <footer class="dlg-foot">
-        <span v-if="tab === 'template'" class="foot-hint">模板 Tab 用右侧按钮预览并写入</span>
+        <span v-if="tab === 'template'" class="foot-hint">模板 Tab 用右侧按钮创建</span>
         <span class="foot-spacer"></span>
-        <template v-if="tab !== 'template'">
-          <button class="btn" :disabled="busy" @click="preview">预览</button>
-          <button class="btn primary" :disabled="busy || !previewResult" @click="submit">确认写入</button>
-        </template>
+        <button v-if="tab !== 'template'" class="btn primary" :disabled="busy" @click="submit">
+          创建
+        </button>
         <button class="btn" @click="close">取消</button>
       </footer>
     </div>
@@ -248,14 +219,6 @@ interface BatchRow {
   error: string
 }
 
-interface PlannedNode {
-  name: string
-  role: string | null
-  sequence_num: number
-  is_review_wi?: boolean
-  children?: PlannedNode[]
-}
-
 const tab = ref<Tab>('blank')
 const parentInput = ref('')
 const projectId = ref<string | null>(null)
@@ -274,8 +237,6 @@ const hasChildRows = computed(() => childRows.value.length > 0)
 const batchText = ref('')
 const templateId = ref<string | null>(null)
 
-const previewResult = ref<WbsWriteResult | null>(null)
-const previewOpen = ref(true)
 const busy = ref(false)
 const error = ref('')
 
@@ -302,8 +263,6 @@ watch(
     isReview.value = false
     childRows.value = []
     batchText.value = ''
-    previewResult.value = null
-    previewOpen.value = true
     error.value = ''
     templateId.value = templates.value[0]?.id ?? null
   },
@@ -320,7 +279,6 @@ watch(
 
 function switchTab(next: Tab) {
   tab.value = next
-  previewResult.value = null
   error.value = ''
 }
 
@@ -443,20 +401,6 @@ const plannedSeqHint = computed(() => {
   return seq ? `本次将使用的序号：${seq}` : ''
 })
 
-const plannedRows = computed<{ node: PlannedNode; depth: number }[]>(() => {
-  const out: { node: PlannedNode; depth: number }[] = []
-  const walk = (nodes: PlannedNode[], depth: number) => {
-    for (const node of nodes) {
-      out.push({ node, depth })
-      if (node.children?.length) walk(node.children, depth + 1)
-    }
-  }
-  walk((previewResult.value?.planned ?? []) as PlannedNode[], 0)
-  return out
-})
-
-const renumberCount = computed(() => previewResult.value?.renumber?.length ?? 0)
-
 // Items payload shared by the blank and batch tabs.
 function itemPayload(): Record<string, unknown>[] {
   if (tab.value === 'batch') {
@@ -512,52 +456,13 @@ function validate(): string {
   return ''
 }
 
-// A preview is only good for the exact payload it was computed from: any edit
-// drops it so "确认写入" can never write something the user did not see.
-watch(
-  () =>
-    JSON.stringify([
-      parentNum.value,
-      projectId.value,
-      place.value,
-      anchorNum.value,
-      tab.value,
-      itemPayload(),
-    ]),
-  () => {
-    previewResult.value = null
-  },
-)
-
-async function preview() {
+async function submit() {
   if (busy.value) return
   const problem = validate()
   if (problem) {
     error.value = problem
     return
   }
-  busy.value = true
-  error.value = ''
-  try {
-    previewResult.value = await createWbsItems({
-      parent_wi: parentNum.value,
-      project: parentItem.value ? null : projectId.value,
-      place: place.value,
-      anchor: anchorNum.value,
-      items: itemPayload(),
-      dry_run: true,
-    })
-    previewOpen.value = true
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
-    previewResult.value = null
-  } finally {
-    busy.value = false
-  }
-}
-
-async function submit() {
-  if (busy.value || !previewResult.value) return
   busy.value = true
   error.value = ''
   try {
@@ -921,91 +826,6 @@ function onApplied(result: WbsWriteResult) {
   margin-top: 4px;
   font-size: 10px;
   color: var(--text-muted);
-}
-.preview {
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--bg-inset);
-}
-.preview-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--border-faint);
-}
-.preview-toggle {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: none;
-  border: none;
-  color: var(--text);
-  font-size: 11px;
-  font-family: inherit;
-  cursor: pointer;
-  padding: 0;
-}
-.preview-arrow {
-  font-size: 13px;
-  color: var(--text-muted);
-  transition: transform 0.12s;
-  /* ms-expand points down; rotate to point right when collapsed. */
-  transform: rotate(-90deg);
-}
-.preview-arrow.open {
-  transform: none;
-}
-.preview-count {
-  font-size: 10px;
-  color: var(--text-muted);
-}
-.preview-warn {
-  font-size: 10px;
-  color: var(--amber);
-  margin-left: auto;
-}
-.preview-body {
-  max-height: 200px;
-  overflow-y: auto;
-  padding: 4px 0;
-}
-.preview-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  font-size: 11px;
-}
-.p-seq {
-  color: var(--text-faint);
-  width: 46px;
-  flex-shrink: 0;
-  text-align: right;
-}
-.p-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-bright);
-}
-.p-role {
-  color: var(--text-muted);
-  font-size: 10px;
-}
-.p-review {
-  font-size: 9px;
-  padding: 0 4px;
-  border-radius: 2px;
-  background: var(--chip-blue-bg);
-  color: var(--accent-soft);
-}
-.preview-empty {
-  padding: 10px 8px;
-  font-size: 11px;
-  color: var(--text-ghost);
 }
 .dlg-error {
   padding: 6px 8px;
