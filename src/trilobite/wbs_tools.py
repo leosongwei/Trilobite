@@ -168,7 +168,9 @@ COMMANDS: dict[str, Command] = {
         notes=[
             "a node with children is not executable and must not carry role/review",
             'a leaf with no role is a human task (role "user" is implied)', 
-            "creating never starts a run — put a role=\"user\" item first to gate the rest",
+            "the scheduler is running: a created role item starts as soon as its turn comes",
+            'unless the user said to go ahead, make the first item a role="user" gate '
+            '("confirm workitems") so nothing runs before they look',
             "same lane + same parent ⇒ same session, run in sequence order",
             "same seq + different lane ⇒ separate sessions, run at the same time",
             "a lane belongs to exactly one role under a parent (lane is a channel inside a role)",
@@ -176,6 +178,10 @@ COMMANDS: dict[str, Command] = {
             "a top-level WI joins the calling session's project unless project says otherwise",
         ],
         examples=[
+            '{cmd:"create", args:{items:[\n'
+            '   {name:"confirm workitems", description:"这一步会改 a/b/c，跑 3 个任务", role:"user"},\n'
+            '   {name:"实现功能aaa", role:"builder"},\n'
+            '   {name:"跑测试并汇报", role:"reviewer", review:true}]}}',
             '{cmd:"create", args:{parent:1000, place:"end", dry_run:true, items:[\n'
             '   {name:"看一眼前三期计划", role:"user", review:true},\n'
             '   {name:"实现功能aaa", role:"builder"}]}}',

@@ -40,6 +40,10 @@ item:
     实现功能：{{ feature }}
     代码根目录：{{ repo_path }}
   children:
+    - name: confirm workitems
+      role: user
+      description: |
+        确认链路与范围无误后再放行：{{ feature }}
     - name: understand context
       role: reviewer
       description: 阅读 {{ repo_path }}, 输出实现要点

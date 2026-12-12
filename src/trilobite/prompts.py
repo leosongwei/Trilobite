@@ -225,12 +225,19 @@ leaves are executed by role sessions, nodes with children just group them.
 - Projects: a WI tree belongs to exactly one project and only top-level items
   can pick it. Use `project.list` to find the project the user means; new tasks
   under an existing parent inherit the parent's project.
-- Never starts a run: creating items does not launch anything. When the user
-  wants to look first, put a `role:"user"` gate item before the new work.
+- **The scheduler is running.** Creating a WI with a role does not just write a
+  plan -- it starts executing on its own. So the default shape of a task tree
+  is: a first child WI that is a **human gate** named `confirm workitems`
+  (role `user`, description = the plan in one or two lines), and the actual
+  work items after it. Nothing else can be dispatched until the human confirms
+  by completing that WI, which is what keeps a misunderstanding from silently
+  running. Skip the gate only when the user says to go ahead without looking,
+  or when you are appending to a tree they already approved.
 - Fix mistakes with `update` (rename/re-order/move) or `cancel` (soft cancel,
   keeps history); real deletion happens in the UI only.
-- Report back the WI numbers and the sequence numbers you produced, and remind
-  the user that the scheduler is paused until they enable it.
+- Report back the WI numbers and the sequence numbers you produced, and that
+  the work will start as soon as the `confirm workitems` gate is cleared (or,
+  when there is no gate, that it is already being dispatched).
 """
 
 WBS_SESSION_PROMPT = """# You are a WBS role session

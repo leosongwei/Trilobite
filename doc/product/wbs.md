@@ -40,6 +40,8 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 
 ## 唯一工具：`wbs`
 
+因为调度器默认就在跑，建树等于开工：`WBS_TOOLS_PROMPT` 与 `help create` 要求 agent **默认把「confirm workitems」当作第一个子 WI**（`role: "user"`，description 写清这一步会做什么），真正的任务排在它后面——人在待办里点【完成】之后才放行。只有用户明说"直接跑/不用确认"，或往一棵已确认的树里追加时，才省掉这个闸口。种下的 `wi_template/example.yaml` 也按这个形状开头。
+
 模型侧只有一个虚拟工具 `{cmd, args}`，子命令靠 `help` 自描述（不常驻 schema）：
 
 | 命令 | 主会话 | WBS 会话 |
