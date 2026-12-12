@@ -4,6 +4,7 @@ import json
 import logging
 from pathlib import Path
 
+from src.trilobite.jsonio import write_json_atomic
 from src.trilobite.messages import (
     CompactMarker,
     Message,
@@ -77,12 +78,11 @@ class MessageList:
             self._messages = []
 
     def save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": 3,
             "messages": [m.to_storage_dict() for m in self._messages],
         }
-        self._path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+        write_json_atomic(self._path, payload)
 
     # ── append primitives ────────────────────────────────────────────────
 

@@ -15,6 +15,7 @@ import json
 import time
 import uuid
 from pathlib import Path
+from src.trilobite.jsonio import write_json_atomic
 
 PROJECTS_FILE = "projects.json"
 
@@ -31,9 +32,7 @@ def load_projects(sessions_dir: Path) -> list[dict]:
 
 
 def save_projects(sessions_dir: Path, projects: list[dict]) -> None:
-    (sessions_dir / PROJECTS_FILE).write_text(
-        json.dumps({"version": 1, "projects": projects}, indent=2)
-    )
+    write_json_atomic(sessions_dir / PROJECTS_FILE, {"version": 1, "projects": projects})
 
 
 def create_project(sessions_dir: Path, name: str, working_dir: str) -> dict:

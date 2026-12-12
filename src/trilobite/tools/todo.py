@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from src.trilobite.tools.tool import Tool
+from src.trilobite.jsonio import write_json_atomic
 
 
 class TodoListTool(Tool):
@@ -59,7 +60,7 @@ class TodoListTool(Tool):
             return self._render(todo_path)
 
         sanitized = self._sanitize(todos)
-        todo_path.write_text(json.dumps(sanitized, indent=2, ensure_ascii=False))
+        write_json_atomic(todo_path, sanitized)
 
         if not sanitized:
             return "Todo list cleared."

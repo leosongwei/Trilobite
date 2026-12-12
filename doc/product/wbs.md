@@ -1,0 +1,82 @@
+# Work items (WBS)
+
+任务树 + 自动调度：把一份工作拆成 **WorkItem（WI）** 树，让 agent 按顺序/并行自动执行，人在关键节点上审批。
+
+## 数据
+
+单个 SQLite 库 `~/.config/trilobite/wbs.db`（与 `config.yaml` 同级），WAL + `synchronous=FULL`，所有跨表状态迁移在**一个** `BEGIN IMMEDIATE` 事务里完成（事务内不出现 `await`），因此断电只会留下"前后两份完整状态"之一。
+
+| 表 | 内容 |
+|---|---|
+| `work_items` | 树本身：`wi_number`（自增，显示 `WI00123`）、`parent_wi`（**永不 UPDATE**，结构上不可能成环）、`sequence_num`、`name`、`description`、`role`、`lane`、`status`、`is_review_wi`、`review_result`、`project_id`、`work_dir`、`iteration`/`iteration_of`、`attention`/`attempts`/`last_error`、时间戳 |
+| `wi_notes` | 只追加的备注（作者 / 类型 / 文本 / 时间） |
+| `wi_deps` | 前置工作：`(wi_number, requires_wi)`，两端 `ON DELETE CASCADE`（schema v2） |
+| `wi_lane_sessions` | `(owner_wi, lane) -> session_id` 映射 + 状态机（idle/assigned/running/stalled/stopped）、`current_wi`、`nudges`。顶层任务列表用 `owner_wi = 0` |
+| `wbs_meta` | 运行时开关：`scheduler_enabled`、`version_counter`（前端轮询的版本号） |
+| `wbs_events` | 调度决策/状态迁移审计日志（保留最近 5000 行） |
+
+启动时：`quick_check` → 需要时迁移（迁移前备份）→ 备份轮转（`wbs.db.bak.1..3`，`VACUUM INTO`）。自检失败走恢复阶梯：把库整体移进 `wbs.corrupt-<ts>/` → 用最新的可用备份顶回 → 都不行就建空库并对 UI 报 `db_health.status = reset`。正常关闭时 `wal_checkpoint(TRUNCATE)` + 备份。
+
+`session.json` / `history.json` / `todos.json` / `projects.json` 全部改走 `jsonio.write_json_atomic()`（`*.tmp` → fsync → `os.replace` → fsync 目录）。
+
+## 语义
+
+- **原子 WI**（没有子 WI）可执行，带 `role`；**role 缺省是 `user`**（人工任务），所以"没写角色"永远等于"这件事人来做"，不会出现无主的任务。带子 WI 的是分解节点，`role`/`lane` 为空，状态由子 WI 推导：所有子项进入终态即自动 `CLS`。向已关闭的**分解**节点追加任务会让它重新打开（`ASN`），原子终态不可回退。
+- **状态**：`ASN`（待派发）→ `WRK`（执行中）→ `CLS`/`CAN`；`CLS`/`CAN` 是终态。
+- **删除**：递归删除整棵子树，**已完成的（`CLS`）也可以删**（清理跑完的树就是靠它）；唯一被拒的是子树里存在正在执行的原子 WI（先取消或等它结束）。分组的 `WRK` 只表示子孙在跑，不阻止删除。删除会连带清掉 notes、lane 会话映射，并把迭代拷贝的 `iteration_of` 回指置空；会话目录保留。
+- **序号**：`sequence_num` 是执行档位，档内全部终态后下一档才开始。默认步长 100，插到中间时在缝隙里取号，缝隙不够就整层重排（同序号的并行档保持成组，不会被拆散）。
+- **lane（并行通道，agent 侧概念）**：`lane` 缺省等于 `role`。**同一序号 + 不同 lane = 同时跑**（各自的会话）；同 lane 串行。同 owner 同 lane 的所有 WI 复用同一个会话，所以评审者天然带着上一轮的上下文；跨 owner 不复用（上下文隔离）。一个 lane 只能属于一个 role。**界面不呈现也不让用户填 lane**：用户说"这几个同时做"，由 agent 用同序号 + 各自 lane 表达；`wbs get`/`list` 对 agent 可见。
+- **项目**：一棵 WI 树整棵属于一个项目（`projects.json` 的 id/name/working_dir），只有**顶层**能选，子 WI 恒继承父的。创建时 `project` 接受完整 id / 唯一前缀 / 精确名字；歧义或未知会报错并列出候选。**未指定时顶层 WI 自动加入调用方所在的项目**——`wbs create` / `template.apply` 取调用会话 `session.json` 的 `project_id`，UI 创建对话框取**当前会话所属项目**（侧边栏 session 所在项目，没有才退回 WorkItems 顶栏的项目过滤器——那个只是浏览过滤，常是「全部项目」），所以从某个项目的会话里建任务不会掉成无项目。项目被删后 `project_id` 被 reconcile 清空，不影响仍能跑的会话。
+- **前置工作（`depends_on`）**：树之外还有一层 DAG —— 一个 WI 可以等任意几个 WI 完成（`wi_deps` 表，双向 `ON DELETE CASCADE`）。判定：**列表里每个 WI 都 `CLS`** 才算满足，否则不派发；前置被取消（`CAN`）时该项永远不会跑，待办的「问题」里会点名。允许跨树、跨项目；自己、不存在的 WI、会形成环的依赖都被拒绝（`Error: … 会形成循环`）。前置只影响派发，不影响闸口/人工项在待办里的出现时机（同样要等前置）。UI 上表格/树给带前置的行加「前置 N」琥珀标，tooltip 列出全部前置与还没完成的那几个。
+- **person 闸口**：`role = "user"` 的 WI 永不派发，进待办等人处理；它让所在档在人工处理前不算完成，从而阻塞更大的序号。
+- **评审与迭代**：评审 WI 用 `review` 关闭（通过/驳回）。驳回时把"上一评审之后到本评审"这一段的每一项整棵复制到后面（`iteration + 1`，名字后缀 `-iter N`，驳回意见写进第一项的 description），其后的兄弟序号顺延，评审 WI 自身 `CLS(rejected)`。
+- **顺序/并行判定**递归到每一层祖先：一个叶子可派发 = 自己与所有祖先的"更小序号档已全终态、同档同 lane 更早的项已终态"成立，且同 lane 没有在跑的项。
+
+## 会话
+
+**调度默认开启**（`wbs_meta.scheduler_enabled` 缺省为 `1`）：建了 WI 就会按序号派发，顶栏开关用于暂停派发（进行中的 run 不被打断）。
+
+调度器为 `(owner, lane)` 懒创建会话（普通会话目录，`session.json` 带 `wbs_role` / `wbs_lane` / `wbs_owner_wi`）。工作目录取项目的 `working_dir`，无项目时用根 WI 记下的 `work_dir`（创建时取自调用会话），都没有就报 `attention='error'` 不派发。WBS 会话的权限是 `WbsAgentPermission`：全量文件工具 + `task`（可派生 subagent）+ `wbs` 工具，**没有** `sleep_until`。
+
+run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `attention='stalled'` 等人处理。用户点"停止"会把该 WI 标 `interrupted` 并把 lane 置 `stopped`，不会被自动催活。
+
+## 唯一工具：`wbs`
+
+因为调度器默认就在跑，建树等于开工：`WBS_TOOLS_PROMPT` 与 `help create` 要求 agent **默认把「confirm workitems」当作第一个子 WI**（`role: "user"`，description 写清这一步会做什么），真正的任务排在它后面——人在待办里点【完成】之后才放行。只有用户明说"直接跑/不用确认"，或往一棵已确认的树里追加时，才省掉这个闸口。种下的 `wi_template/example.yaml` 也按这个形状开头。
+
+模型侧只有一个虚拟工具 `{cmd, args}`，子命令靠 `help` 自描述（不常驻 schema）：
+
+| 命令 | 主会话 | WBS 会话 |
+|---|:--:|:--:|
+| `help [cmd]` / `get` / `list` | ✓ | ✓ |
+| `complete` / `review` | — | ✓ |
+| `create` / `update` / `cancel` | ✓ | — |
+| `template.list` / `template.apply` / `project.list` | ✓ | — |
+
+- `args` 可以是具名对象或位置数组；参数名容忍别名（`seq`/`sequence_num`、`lane`/`channel`、`desc`/`description`、`project`/`project_id`…），WI 号 `WI00423` 与 `423` 等价。
+- `help <cmd>` 支持 `{cmd:"help",args:{cmd:"create"}}`、`args:["create"]`、`"help create"`、`"help.create"` 等写法；`help all` 一次看全；对当前会话不可用的命令只报错、不给用法。
+- `complete`/`review` 成功返回 `{"wi_closed": true}`：结果照常落盘与广播，但**不再发起下一次 LLM 请求**，run 到此结束。
+- `get` 打印该 WI 的 `description`（任务简报本身，不截断到看不见）以及每个子 WI 的一行描述摘要，外加状态、lane、评审标记、lane 会话与 notes——复刻/核对一棵树不需要绕去查库。
+- `create` 的 `items` 每项支持 `name`/`description`/`role`/`seq`/`lane`/`review`/`children`；`dry_run: true` 只返回算出来的序号计划。创建本身不启动 run，但调度器默认在跑，所以任务轮到时会被自动派发（这就是建树默认先放 `confirm workitems` 闸口的原因）。
+- 子任务表的批量保存走 `WorkItemStore.save_children()`：**单事务**写完「字段编辑 + 顺序 + 新增子 WI」。顺序调整是把现有序号做一次置换（不重排无关兄弟，并行组不拆），只有 ASN 项能移动；角色只能在「原子 + ASN」时改；名称/描述随时可改。一次事务的意义是调度器只看到最终状态，不会在执行中途看到应用了一半的重排。
+- 所有拒绝都返回 `Error: …` + 正确用法，让模型自我纠正。
+
+## 模板
+
+`~/.config/trilobite/wi_template/*.yaml`（空目录自动 seed 一份 `example.yaml`），每次列举/实例化重新扫盘，改文件不用重启。模板声明 `params`（required/default/description）与 `item` 树，字符串里的 `{{ param }}` 单趟替换；校验不过的模板仍出现在列表里但带 `errors`（UI 标红、工具报错），不影响其它模板。实例化与手写创建走同一条 `create_tree` 路径（单事务）。
+
+## 并发闸门
+
+新配置项 `max_auto_sessions`（默认 4）：**自动创建**的会话（subagent + WBS 会话）同时运行的上限，全局一份，手工会话不计入。调度器用非阻塞 `try_acquire()`，没空位就下一 tick 再来；父会话在 `gather` 子 agent 前先 `yield_slot()` 让出自己那份，避免互相等死。
+
+## API
+
+`/api/wbs` 下：`GET /state?since=`（版本号 + 调度开关 + `db_health` + 并发计数）、`POST /scheduler`、`GET /items`、`GET /tree`、`GET /items/{wi}`、`POST /items`、`POST /items/{wi}/children`、`POST /items/tree`、`PATCH /items/{wi}`、`POST /items/{wi}/move`、`POST /items/{wi}/close`、`/cancel`、`/review`、`/retry`、`/comments`、`DELETE /items/{wi}`、`PUT /items/{wi}/children`（整张子任务表一次提交：改名/描述/角色 + 顺序 + 新行）、`GET /todo`、`GET /events`、`GET /projects`、`GET /templates`、`POST /templates/{id}/apply`。前端 3 秒轮询 `/state`，版本变了才拉全量。`PATCH /items/{wi}` 带 `depends_on` 时走 `set_deps`（环检测），`create` 的节点里也接受 `depends_on`（只能引用已存在的 WI）。
+
+## 前端
+
+`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅；过滤器 chip 区，`[+]` 里可勾「非」取反——`状态 ≠ CLS` 即未完成——多项之间是 AND），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转；行内按钮：详情、未终态给「取消」、已终态给「删除」）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 排队中 + issues）、`WbsDetailDrawer`（右侧抽屉，**左边缘可拖动改宽度**、记 localStorage；**名称与描述任何状态都可改**——双击描述即进入编辑，结构的角色/序号只在「原子 + ASN」时可改；子任务调序与移动/前置工作/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置，提交即写入——没有 dry run 确认步；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（**唯一的子任务编辑器，创建对话框与详情抽屉共用**：已存在的子 WI 以只读行列在上方（序号/状态/会话，ASN 行可 ↑↓ 调序与「移动」），下面逐行输入新子任务（名称/描述/角色/序号/评审），角色留空即 `user`；抽屉里**所有改动都是本地草稿**：每格默认只读，**双击才进入编辑**，编辑时格尾出现绿色 ✅（确认这一格进草稿）与灰色 ↩（放弃这一格）；改过的格子与行带黄框，表头显示「未保存」。↑↓ 调序、新增行同样只改本地，底部【保存】才把整张表一次写完 —— 建树时则随底部的【创建】一并写入；抽屉里另有【添加子任务（详细）】，关掉抽屉改用完整创建对话框、以该 WI 为父——这是加分解节点（非原子子任务）的唯一入口）、`WbsTemplateForm`、`WbsStatusBadge`、`WbsDepEditor`（前置工作编辑：chip 列表 + 可删除，创建对话框里是纯 v-model、详情抽屉里带自己的【保存前置】）、`WbsItemSearch`（可复用 WI 搜索框，语言与过滤器一致）、`itemFilter.ts`（过滤器模型与 `matchesFilters`，顶栏与搜索框共用）。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
+
+## 代码
+
+后端 `src/trilobite/`：`wbs_db.py`（连接/PRAGMA/迁移/自检/备份/恢复/事务）、`wbs_store.py`（领域层：建树、追加插入、重排、关闭、评审迭代、lane 会话、项目解析、就绪判定）、`wbs_scheduler.py`（1s tick：reconcile → dispatch）、`wbs_tools.py`（`wbs` 工具 registry + help 渲染 + 参数归一化）、`wi_templates.py`、`concurrency.py`（`AutoSessionLimiter`）、`jsonio.py`。配置项：`max_auto_sessions`。

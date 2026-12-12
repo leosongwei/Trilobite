@@ -1,0 +1,947 @@
+<template>
+  <div class="drawer-overlay" @click.self="emit('close')">
+    <aside class="drawer" :style="{ width: `${width}px` }">
+      <div class="drawer-grip" title="Drag to resize" @pointerdown="startResize"></div>
+      <header class="drawer-head">
+        <div class="head-title">
+          <span class="head-wi mono">{{ wi?.display }}</span>
+          <span class="head-sep">·</span>
+          <span class="head-name" :title="wi?.name">{{ wi?.name }}</span>
+        </div>
+        <WbsStatusBadge
+          v-if="wi"
+          :status="wi.status"
+          :review-result="wi.review_result"
+          :attention="wi.attention"
+        />
+        <div class="head-actions">
+          <button class="hbtn" :disabled="busy || !detail" title="Edit name/description" @click="startEdit">
+            <span class="ms ms-edit-square"></span>
+          </button>
+          <button
+            class="hbtn danger"
+            :disabled="busy || !detail || hasRunning"
+            :title="hasRunning ? 'The subtree has running tasks; cancel them or wait for them to finish' : 'Recursively delete the whole subtree (including completed items)'"
+            @click="removeItem"
+          >
+            Delete
+          </button>
+          <button class="hbtn" title="Close" @click="emit('close')"><span class="ms ms-close"></span></button>
+        </div>
+      </header>
+
+      <div v-if="error" class="drawer-error">{{ error }}</div>
+      <div v-if="!detail" class="drawer-empty">loading&#8230;</div>
+      <div v-else class="drawer-body">
+        <!-- fields -->
+        <section class="block">
+          <div class="fields">
+            <div class="field"><label>Role</label><span>{{ detail.role || '-' }}</span></div>
+            <div class="field"><label>Seq</label><span class="mono">{{ detail.sequence_num }}</span></div>
+            <div class="field"><label>Project</label><span>{{ detail.project_name || '-' }}</span></div>
+            <div class="field"><label>Created</label><span class="mono">{{ fmtTime(detail.create_time) }}</span></div>
+            <div class="field"><label>Started</label><span class="mono">{{ fmtTime(detail.start_time) }}</span></div>
+            <div class="field"><label>Complete</label><span class="mono">{{ fmtTime(detail.complete_time) }}</span></div>
+            <div class="field"><label>Attempts</label><span class="mono">{{ detail.attempts }}</span></div>
+            <div class="field">
+              <label>Iterations</label><span class="mono">{{ detail.iteration }}</span>
+            </div>
+            <div class="field">
+              <label>From WI</label>
+              <span>
+                <button v-if="detail.iteration_of" class="link" @click="emit('select', detail.iteration_of!)">
+                  {{ formatWi(detail.iteration_of) }}
+                </button>
+                <span v-else>-</span>
+              </span>
+            </div>
+            <div class="field"><label>Atomic</label><span>{{ detail.is_atomic ? 'Yes' : 'No' }}</span></div>
+            <div class="field">
+              <label>Review WI</label>
+              <span>{{ detail.is_review_wi ? `Yes${detail.review_result ? ` (${detail.review_result})` : ''}` : 'No' }}</span>
+            </div>
+          </div>
+          <div v-if="detail.last_error" class="last-error">{{ detail.last_error }}</div>
+        </section>
+
+        <!-- description / edit -->
+        <section class="block">
+          <div class="block-head">
+            <span class="block-title">Description</span>
+            <template v-if="editing">
+              <button class="act primary" :disabled="busy" @click="saveEdit">Save</button>
+              <button class="act" :disabled="busy" @click="editing = false">Cancel</button>
+            </template>
+          </div>
+          <template v-if="editing">
+            <div class="edit-row">
+              <input v-model="form.name" class="edit-input" maxlength="200" placeholder="Name" />
+            </div>
+            <textarea v-model="form.description" class="edit-area" maxlength="2000" rows="4" placeholder="Description"></textarea>
+            <!-- Name and description are always editable; role and seq are
+                 structure, which only a pending item may change. -->
+            <div v-if="canEditStructure" class="edit-row">
+              <input v-model="form.role" class="edit-input small" placeholder="Role" />
+              <input v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="Seq" />
+            </div>
+          </template>
+          <div
+            v-else
+            class="description editable"
+            title="Double-click to edit"
+            @dblclick="startEdit"
+          >
+            {{ detail.description || '' }}
+            <span v-if="!detail.description" class="block-hint">(no description)</span>
+          </div>
+        </section>
+
+        <!-- prerequisites: a DAG on top of the tree -->
+        <section class="block">
+          <div class="block-head">
+            <span class="block-title">Prerequisites</span>
+            <span v-if="pendingDeps.length" class="block-hint">
+              Waiting for {{ pendingDeps.map((d) => `WI${String(d).padStart(5, '0')}`).join(', ') }} to complete
+            </span>
+          </div>
+          <WbsDepEditor
+            :key="detail.wi_number"
+            :model-value="detail.depends_on ?? []"
+            :items="state.wbs.items"
+            :self="detail.wi_number"
+            :busy="busy"
+            save-label="Save prerequisites"
+            @save="saveDeps"
+          />
+        </section>
+
+        <!-- actions -->
+        <section v-if="hasActions" class="block">
+          <div class="block-head"><span class="block-title">Actions</span></div>
+          <div class="action-row">
+            <template v-if="isUserTodo">
+              <template v-if="detail.is_review_wi">
+                <button class="act primary" :disabled="busy" @click="approve">Approve</button>
+                <button class="act danger" :disabled="busy" @click="reject">Reject</button>
+              </template>
+              <template v-else>
+                <button class="act primary" :disabled="busy" @click="complete">Complete</button>
+              </template>
+            </template>
+            <!-- Soft cancel lives here for every non-terminal item (the header
+                 used to carry a second, easily confused × for it). -->
+            <button
+              v-if="detail.status !== 'CAN' && detail.status !== 'CLS'"
+              class="act"
+              :disabled="busy"
+              @click="cancelItem"
+            >
+              Cancel
+            </button>
+            <button v-if="detail.attention" class="act" :disabled="busy" @click="retry">Retry</button>
+            <button
+              v-if="detail.status === 'WRK' || detail.status === 'ASN'"
+              class="act"
+              :disabled="busy"
+              @click="forceComplete"
+            >
+              Force complete
+            </button>
+            <button
+              v-if="detail.status !== 'CAN' && detail.status !== 'CLS'"
+              class="act danger"
+              :disabled="busy"
+              @click="forceCancel"
+            >
+              Force cancel
+            </button>
+          </div>
+        </section>
+
+        <!-- children: same editor as the create dialog, existing items inline -->
+        <section class="block">
+          <WbsChildTable
+            v-model="newChildren"
+            :existing="detail.children ?? []"
+            :busy="busy"
+            :title="`Subtasks ${(detail.children ?? []).length + newChildren.length}`"
+            save-label="Save"
+            detailed-label="Add subtask (detailed)"
+            @select="emit('select', $event)"
+            @open-session="emit('openSession', $event)"
+            @move="startMove"
+            @save="saveChildren"
+            @add-detailed="emit('addDetailed', detail.wi_number)"
+          />
+          <div v-if="moving" class="move-bar">
+            <span>Move <span class="mono">{{ formatWi(moving) }}</span> to</span>
+            <select v-model.number="moveTarget" class="move-select">
+              <option :value="0" disabled>Select target parent WI</option>
+              <option v-for="t in moveTargets" :key="t.wi_number" :value="t.wi_number">
+                {{ t.display }} {{ t.name }}
+              </option>
+            </select>
+            <button class="act primary" :disabled="busy || !moveTarget" @click="confirmMove">Confirm</button>
+            <button class="act" @click="moving = null">Cancel</button>
+          </div>
+        </section>
+
+        <!-- notes -->
+        <section class="block">
+          <div class="block-head">
+            <span class="block-title">Notes</span>
+            <span class="block-hint">{{ sortedNotes.length }} notes</span>
+          </div>
+          <div class="notes">
+            <div v-if="!sortedNotes.length" class="block-hint">No notes yet</div>
+            <div v-for="note in sortedNotes" :key="note.id" class="note">
+              <div class="note-meta">
+                <span class="note-author" :class="{ user: note.author === 'user' }">
+                  {{ note.author === 'user' ? 'you' : note.author }}
+                </span>
+                <span class="note-kind">{{ note.kind }}</span>
+                <span class="note-time mono">{{ fmtTime(note.created_at) }}</span>
+              </div>
+              <div class="note-text">{{ note.text }}</div>
+            </div>
+          </div>
+          <div class="note-add">
+            <textarea
+              v-model="comment"
+              class="edit-area"
+              rows="2"
+              maxlength="2000"
+              placeholder="Add a comment (does not change WI status; role sessions read it)"
+            ></textarea>
+            <button class="act primary" :disabled="busy || !comment.trim()" @click="addComment">Comment</button>
+          </div>
+        </section>
+
+        <!-- lineage -->
+        <section v-if="detail.iteration > 0 && (detail.lineage ?? []).length" class="block">
+          <div class="block-head"><span class="block-title">Iteration history</span></div>
+          <div class="lineage">
+            <template v-for="(node, i) in lineageNodes" :key="node.wi_number">
+              <span v-if="i > 0" class="lineage-arrow">→</span>
+              <button class="link lineage-node" :class="{ current: node.wi_number === detail.wi_number }" @click="emit('select', node.wi_number)">
+                {{ node.display }}
+                <span v-if="node.iteration > 0" class="mono">-iter {{ node.iteration }}</span>
+              </button>
+            </template>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import type { WbsItem } from '../../types'
+import type { WbsUpdateBody } from '../../api'
+import { useStore } from '../../store'
+import WbsStatusBadge from './WbsStatusBadge.vue'
+import WbsChildTable from './WbsChildTable.vue'
+import WbsDepEditor from './WbsDepEditor.vue'
+import type { ChildRow } from './childRows'
+
+const props = defineProps<{ wi: WbsItem | null }>()
+
+const emit = defineEmits<{
+  close: []
+  changed: []
+  openSession: [sessionId: string]
+  select: [wi: number]
+  /** Ask the view to open the full create dialog under this WI. */
+  addDetailed: [wi: number]
+}>()
+
+const {
+  state,
+  loadWbsItem,
+  patchWbsItem,
+  moveWbsItem,
+  closeWbsItem,
+  cancelWbsItem,
+  reviewWbsItem,
+  retryWbsItem,
+  commentWbsItem,
+  saveWbsChildren,
+  deleteWbsItem,
+} = useStore()
+
+const detail = ref<WbsItem | null>(null)
+const busy = ref(false)
+const error = ref('')
+const editing = ref(false)
+const comment = ref('')
+const moving = ref<number | null>(null)
+const WIDTH_KEY = 'trilobite.wbs.drawer-width'
+const MIN_WIDTH = 460
+const width = ref(loadWidth())
+/** Children being typed into the table; they become WIs on Add. */
+const newChildren = ref<ChildRow[]>([])
+const moveTarget = ref(0)
+
+const form = reactive({ name: '', description: '', role: '', sequence_num: 0 })
+
+function loadWidth(): number {
+  const raw = Number(localStorage.getItem(WIDTH_KEY))
+  return Number.isFinite(raw) && raw >= MIN_WIDTH ? raw : 640
+}
+
+/** Drag the left edge: the drawer is right-aligned, so leftward drag widens it. */
+function startResize(event: PointerEvent) {
+  if (event.button !== 0) return
+  event.preventDefault()
+  const startX = event.clientX
+  const startWidth = width.value
+  const max = () => Math.min(window.innerWidth - 80, 1600)
+
+  const onMove = (e: PointerEvent) => {
+    const next = Math.round(startWidth + (startX - e.clientX))
+    width.value = Math.max(MIN_WIDTH, Math.min(max(), next))
+  }
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    localStorage.setItem(WIDTH_KEY, String(width.value))
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
+
+function msg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+function formatWi(n: number): string {
+  return `WI${String(n).padStart(5, '0')}`
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function fmtTime(ts: number | null | undefined): string {
+  if (!ts) return '-'
+  const d = new Date(ts * 1000)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+// The list row is a summary; the drawer needs children/notes/lineage, so it
+// pulls the detail whenever the prop lacks them.
+watch(
+  () => props.wi,
+  async (wi) => {
+    const previous = detail.value?.wi_number
+    detail.value = wi
+    // Only a switch of subject resets the local editing state; a refresh of
+    // the same item must not wipe a half-typed comment.
+    if (previous !== wi?.wi_number) {
+      editing.value = false
+      moving.value = null
+      error.value = ''
+      comment.value = ''
+      newChildren.value = []
+    }
+    if (wi && wi.children === undefined) await refresh()
+  },
+  { immediate: true },
+)
+
+async function refresh() {
+  if (!detail.value) return
+  try {
+    detail.value = await loadWbsItem(detail.value.wi_number)
+  } catch (e) {
+    error.value = msg(e)
+  }
+}
+
+// Mutations end with `changed`: the parent reloads the store slice (every
+// write does) and feeds the fresh item back in through the `wi` prop.
+async function run(fn: () => Promise<unknown>): Promise<boolean> {
+  if (!detail.value || busy.value) return false
+  busy.value = true
+  error.value = ''
+  try {
+    await fn()
+    emit('changed')
+    return true
+  } catch (e) {
+    error.value = msg(e)
+    return false
+  } finally {
+    busy.value = false
+  }
+}
+
+// Structure (role / seq) needs a pending item; prose can always be fixed.
+const canEditStructure = computed(
+  () => !!detail.value?.is_atomic && detail.value?.status === 'ASN',
+)
+
+const isUserTodo = computed(
+  () => detail.value?.role === 'user' && detail.value?.status === 'ASN',
+)
+
+const hasActions = computed(() => {
+  const d = detail.value
+  if (!d) return false
+  return isUserTodo.value || !!d.attention || d.status === 'WRK' || d.status === 'ASN'
+})
+
+function startEdit() {
+  const d = detail.value
+  if (!d) return
+  form.name = d.name
+  form.description = d.description
+  form.role = d.role ?? ''
+  form.sequence_num = d.sequence_num
+  editing.value = true
+}
+
+async function saveEdit() {
+  const d = detail.value
+  if (!d) return
+  if (!form.name.trim()) {
+    error.value = 'Name cannot be empty'
+    return
+  }
+  const body: WbsUpdateBody = { name: form.name.trim(), description: form.description }
+  if (canEditStructure.value) {
+    body.role = form.role.trim()
+    if (form.sequence_num !== d.sequence_num) body.sequence_num = form.sequence_num
+  }
+  if (await run(() => patchWbsItem(d.wi_number, body))) editing.value = false
+}
+
+async function complete() {
+  const d = detail.value
+  if (!d) return
+  await run(() => closeWbsItem(d.wi_number))
+}
+
+async function cancelItem() {
+  const d = detail.value
+  if (!d) return
+  if (!confirm(`Cancel ${d.display} "${d.name}"? Its unfinished subtasks are cancelled too.`)) return
+  await run(() => cancelWbsItem(d.wi_number))
+}
+
+async function forceComplete() {
+  const d = detail.value
+  if (!d) return
+  if (!confirm(`Force complete ${d.display}? A running session is not interrupted.`)) return
+  const notes = prompt('Notes (optional)')
+  if (notes === null) return
+  await run(() => closeWbsItem(d.wi_number, notes || undefined))
+}
+
+async function forceCancel() {
+  const d = detail.value
+  if (!d) return
+  if (!confirm(`Force cancel ${d.display} and its unfinished subtasks?`)) return
+  const notes = prompt('Notes (optional)')
+  if (notes === null) return
+  await run(() => cancelWbsItem(d.wi_number, notes || undefined))
+}
+
+async function approve() {
+  const d = detail.value
+  if (!d) return
+  const notes = prompt('Approval notes (optional)')
+  if (notes === null) return
+  await run(() => reviewWbsItem(d.wi_number, true, notes || undefined))
+}
+
+async function reject() {
+  const d = detail.value
+  if (!d) return
+  const notes = prompt('Reason for rejection (required): tasks after the previous review are copied as the next iteration')
+  if (notes === null) return
+  if (!notes.trim()) {
+    error.value = 'A rejection needs a reason'
+    return
+  }
+  await run(() => reviewWbsItem(d.wi_number, false, notes.trim()))
+}
+
+async function retry() {
+  const d = detail.value
+  if (!d) return
+  await run(() => retryWbsItem(d.wi_number))
+}
+
+function countSubtree(item: WbsItem): number {
+  return 1 + (item.children || []).reduce((sum, child) => sum + countSubtree(child), 0)
+}
+
+/** A running atomic task anywhere below (or on) this item blocks deletion. */
+const hasRunning = computed(() => {
+  const walk = (item: WbsItem): boolean => {
+    if (item.status === 'WRK' && !(item.children && item.children.length)) return true
+    return (item.children || []).some(walk)
+  }
+  return detail.value ? walk(detail.value) : false
+})
+
+async function removeItem() {
+  const d = detail.value
+  if (!d) return
+  const count = countSubtree(d)
+  const scope = count > 1 ? ` and its ${count - 1} subtasks` : ''
+  if (
+    !confirm(
+      `Recursively delete ${d.display} "${d.name}"${scope}?\nCompleted tasks are deleted too, along with the item history.`,
+    )
+  )
+    return
+  busy.value = true
+  error.value = ''
+  try {
+    await deleteWbsItem(d.wi_number)
+    emit('changed')
+    emit('close')
+  } catch (e) {
+    error.value = msg(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function addComment() {
+  const d = detail.value
+  const text = comment.value.trim()
+  if (!d || !text) return
+  if (await run(() => commentWbsItem(d.wi_number, text))) comment.value = ''
+}
+
+// Reordering swaps the sequence numbers of two siblings; items sharing a
+// sequence number form a parallel grade and cannot be ordered against each
+// other, so the button does nothing there.
+const pendingDeps = computed(() => detail.value?.pending_deps ?? [])
+
+/** Prerequisites are staged in the editor and written here. */
+async function saveDeps(deps: number[]) {
+  const d = detail.value
+  if (!d) return
+  if (await run(() => patchWbsItem(d.wi_number, { depends_on: deps }))) await refresh()
+}
+
+/**
+ * Push the whole child table in one request: field edits, the new order and any
+ * new rows. One transaction on the server, so the scheduler never sees a
+ * half-applied reorder.
+ */
+async function saveChildren(items: Record<string, unknown>[]) {
+  const d = detail.value
+  if (!d || !items.length) return
+  if (await run(() => saveWbsChildren(d.wi_number, { items }))) {
+    newChildren.value = []
+    await refresh()
+  }
+}
+
+function startMove(child: WbsItem) {
+  moving.value = child.wi_number
+  moveTarget.value = 0
+}
+
+// Valid destinations: every item except the moved one and its own subtree.
+const moveTargets = computed<WbsItem[]>(() => {
+  const from = moving.value
+  const d = detail.value
+  if (!from || !d) return []
+  const parentOf = new Map<number, number | null>()
+  for (const item of state.wbs.items) parentOf.set(item.wi_number, item.parent_wi)
+  const blocked = new Set<number>([from])
+  for (const item of state.wbs.items) {
+    let cur: number | null | undefined = item.wi_number
+    while (cur != null) {
+      if (cur === from) {
+        blocked.add(item.wi_number)
+        break
+      }
+      cur = parentOf.get(cur) ?? null
+    }
+  }
+  return state.wbs.items.filter((i) => !blocked.has(i.wi_number))
+})
+
+async function confirmMove() {
+  const from = moving.value
+  if (!from || !moveTarget.value) return
+  if (await run(() => moveWbsItem(from, { move_to: moveTarget.value, place: 'end' }))) {
+    moving.value = null
+  }
+}
+
+const sortedNotes = computed(() => {
+  const notes = detail.value?.notes ?? []
+  return [...notes].sort((a, b) => a.created_at - b.created_at || a.id - b.id)
+})
+
+// Lineage is the ancestor chain of the iteration family; the current item is
+// appended so the chain reads "origin → … → this".
+const lineageNodes = computed<WbsItem[]>(() => {
+  const d = detail.value
+  if (!d) return []
+  return [...(d.lineage ?? []), d]
+})
+</script>
+
+<style scoped>
+.drawer-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--overlay);
+  z-index: 900;
+  display: flex;
+  justify-content: flex-end;
+}
+.drawer {
+  position: relative;
+  width: 640px;
+  max-width: 96vw;
+  height: 100%;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.45);
+}
+.drawer-grip {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 2;
+}
+.drawer-grip:hover {
+  background: var(--accent-focus, #4a7dff);
+  opacity: 0.5;
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.head-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.head-wi {
+  color: var(--accent-text);
+  font-size: 12px;
+}
+.head-sep {
+  color: var(--text-ghost);
+}
+.head-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.hbtn {
+  background: var(--bg-widget);
+  border: 1px solid var(--border-widget);
+  color: var(--text);
+  border-radius: 3px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.hbtn:hover:not(:disabled) {
+  background: var(--bg-widget-hover);
+}
+.hbtn.danger:hover:not(:disabled) {
+  background: var(--red-btn-bg);
+  color: var(--text-contrast);
+  border-color: var(--red-btn-bg);
+}
+.hbtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.drawer-error {
+  padding: 6px 12px;
+  background: var(--danger-wash);
+  color: var(--danger-text);
+  border-bottom: 1px solid var(--danger-border);
+  font-size: 12px;
+}
+.drawer-empty {
+  padding: 20px;
+  color: var(--text-ghost);
+  font-size: 12px;
+}
+.drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 0 24px;
+}
+.block {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-faint);
+}
+.block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.block-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+.block-hint {
+  font-size: 11px;
+  color: var(--text-ghost);
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 4px 14px;
+}
+.field {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+  align-items: baseline;
+}
+.field label {
+  color: var(--text-muted);
+  font-size: 11px;
+  min-width: 58px;
+  flex-shrink: 0;
+}
+.field span {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.last-error {
+  margin-top: 8px;
+  padding: 6px 8px;
+  background: var(--danger-wash);
+  border: 1px solid var(--danger-border);
+  border-radius: 3px;
+  color: var(--danger-text);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.description.editable {
+  cursor: text;
+  border: 1px dashed transparent;
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin-left: -4px;
+}
+.description.editable:hover {
+  border-color: var(--border);
+}
+.description {
+  font-size: 12px;
+  color: var(--text);
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+.edit-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.edit-input {
+  flex: 1;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  color: var(--text-bright);
+  border-radius: 3px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.edit-input.small {
+  flex: 1;
+}
+.edit-input.tiny {
+  width: 90px;
+  flex: none;
+}
+.edit-input:focus,
+.edit-area:focus {
+  outline: none;
+  border-color: var(--accent-focus);
+}
+.edit-area {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  color: var(--text-bright);
+  border-radius: 3px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  resize: vertical;
+}
+.action-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.act {
+  background: var(--bg-widget);
+  border: 1px solid var(--border-widget);
+  color: var(--text);
+  border-radius: 3px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.act:hover:not(:disabled) {
+  background: var(--bg-widget-hover);
+}
+.act.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-contrast);
+}
+.act.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.act.danger:hover:not(:disabled) {
+  background: var(--red-btn-bg);
+  color: var(--text-contrast);
+  border-color: var(--red-btn-bg);
+}
+.act:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.move-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--bg-inset);
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+  flex-wrap: wrap;
+}
+.move-select {
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-family: inherit;
+  max-width: 240px;
+}
+.notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.note {
+  padding: 5px 8px;
+  background: var(--bg-inset);
+  border-radius: 3px;
+}
+.note-meta {
+  display: flex;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+.note-author {
+  color: var(--accent-soft);
+  font-weight: 600;
+}
+.note-author.user {
+  color: var(--amber);
+}
+.note-kind {
+  color: var(--text-ghost);
+}
+.note-text {
+  font-size: 12px;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.note-add {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+.lineage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+.lineage-arrow {
+  color: var(--text-ghost);
+}
+.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent-link);
+  cursor: pointer;
+  font-size: 11px;
+  font-family: inherit;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.lineage-node.current {
+  color: var(--text-bright);
+  font-weight: 600;
+}
+.mono {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+}
+.muted {
+  color: var(--text-ghost);
+}
+@media (max-width: 768px) {
+  .drawer {
+    width: 100%;
+  }
+}
+</style>
