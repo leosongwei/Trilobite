@@ -173,6 +173,7 @@ COMMANDS: dict[str, Command] = {
             "same seq + different lane ⇒ separate sessions, run at the same time",
             "a lane belongs to exactly one role under a parent (lane is a channel inside a role)",
             "project only applies to top-level items; children inherit the parent's project",
+            "a top-level WI joins the calling session's project unless project says otherwise",
         ],
         examples=[
             '{cmd:"create", args:{parent:1000, place:"end", dry_run:true, items:[\n'
@@ -281,6 +282,7 @@ class ToolContext:
     store: WorkItemStore
     kind: str = MAIN
     author: str = "scheduler"
+    project_id: str | None = None
     lane: str | None = None
     role: str | None = None
     owner_wi: int | None = None
@@ -590,6 +592,18 @@ def _cmd_list(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[
     return {"result": header + "\n" + _text_list(rows, show_parent=parent == "any")}
 
 
+def _project_default(ctx: ToolContext, args: dict[str, Any], parent: int | None) -> Any:
+    """Explicit ``project`` wins; a top-level create otherwise joins the caller's.
+
+    Children always follow their parent, so the fallback only applies to
+    top-level items -- passing the caller's project to a child would just
+    trip the "a child WI cannot join another project" check.
+    """
+    if args.get("project"):
+        return args.get("project")
+    return ctx.project_id if parent is None else None
+
+
 def _cmd_create(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
     store = ctx.store
     _require(command, args, "items")
@@ -602,7 +616,7 @@ def _cmd_create(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dic
         parent=parent,
         place=str(args.get("place") or "end"),
         anchor=parse_wi(args["anchor"]) if args.get("anchor") not in (None, "") else None,
-        project=args.get("project"),
+        project=_project_default(ctx, args, parent),
         dry_run=_flag(args.get("dry_run")),
         author=ctx.author,
     )
@@ -810,7 +824,7 @@ def _cmd_template_apply(ctx: ToolContext, command: Command, args: dict[str, Any]
         parent=parent,
         place=str(args.get("place") or "end"),
         anchor=parse_wi(args["anchor"]) if args.get("anchor") not in (None, "") else None,
-        project=args.get("project"),
+        project=_project_default(ctx, args, parent),
         dry_run=_flag(args.get("dry_run")),
     )
     if result.get("dry_run"):

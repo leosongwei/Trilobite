@@ -252,7 +252,7 @@ WI 树与"项目"的关系是**归属**而不是标签：一棵树整棵落在�
 | 规则 | 说明 |
 |---|---|
 | 子树一致 | 子 WI 的 `project_id` 恒等于父的；`create_tree` 挂到已有父下时忽略/校验 `project` 入参，不一致直接报错 |
-| 只有顶层能选 | `wbs create` / `template.apply` / `POST /items/tree` 的 `project` 参数只在**顶层创建**（无 `parent`）时生效；缺省 = 无项目（`project_id = NULL`） |
+| 只有顶层能选 | `wbs create` / `template.apply` / `POST /items/tree` 的 `project` 参数只在**顶层创建**（无 `parent`）时生效；缺省 = 调用方所在项目（工具取会话 `session.json` 的 `project_id`，UI 取视图的项目过滤器），调用方也无项目时才是 `project_id = NULL` |
 | 标识形式 | 完整 id（32 位 hex）、**唯一前缀**（≥4 字符）、或**项目名**（精确匹配、不区分大小写）。歧义/未知 → 报错并列出可用项目（`wbs project.list` 同一份数据） |
 | 改项目 | 只能改顶层（`update`/`PATCH` 带 `project`，`ASN` 才允许），整棵子树级联更新 `project_id`（单事务）。把子树 `move_to` 到别的父下则跟随新父的项目，不能单独指定 |
 | 项目被删 | `project_id` 成为悬挂引用 → reconcile 清成 `NULL` + 写 note（§六.7），会话按"无项目"的回退工作目录继续，不会因为分组被删而停摆 |
@@ -688,7 +688,7 @@ else:                   role_prompt = SYSTEM_PROMPT + "\n\n" + WBS_TOOLS_PROMPT 
 - **先看模板**：`template.list` → 选模板 → **缺的必填参数先问用户**，不猜；参数值来自用户原话。
 - **顺序就是语义**：缺省 `place:"end"`；要插中间用 `place:"before"/"after"` + `anchor`；一次建多个同一父下的任务时**顺序即 `items` 顺序**。涉及顺序的写操作先 `dry_run:true`，把算出来的序号念给用户听，确认后再真写。
 - **并行就是同序号 + 不同 lane**：用户说"这三个可以同时做"时，给这几项同一个 `seq`、各自的 `lane`（如 `aaa`/`bbb`/`ccc`）；不写 lane 它们会落进同一个会话排队，是用户不想看到的。lane 只是一种 role 内部的分通道，**别用 lane 表达不同角色**（`help create` 有例子）。
-- **项目**：WI 树整棵属于一个项目，只有顶层能选。用户说"建到 X 项目下"时先 `project.list` 确认名字（或让用户选），再带 `project`；挂到已有父 WI 下的新任务**不用也不能**指定项目（继承父的）。不确定就 `project.list` 后问用户。
+- **项目**：WI 树整棵属于一个项目，只有顶层能选。顶层创建不写 `project` 时自动加入当前会话的项目；要建到别的项目下就 `project.list` 确认名字再带 `project`。挂到已有父 WI 下的新任务**不用也不能**指定项目（继承父的）。
 - **不要自动启动**：创建从不触发 run；用户说"先别跑/我先看一眼"时，在新增任务**前面**放一个 `role:"user"` 的 WI 当人工闸口（§十一 用例）。
 - **纠错用 `update` / `cancel`**（前者挪位置/改名，后者软取消保留历史）；真删除只在 UI 里做。
 - 创建/修改后把 `WI` 号与生效序号报给用户，并说明"调度需要用户自行开启"（默认暂停）。
@@ -849,6 +849,7 @@ notes:
   · same seq + different lane ⇒ separate sessions, run at the same time
   · a lane belongs to exactly one role under a parent (lane is a channel inside a role)
   · project only applies to top-level items; children inherit the parent's project
+  · a top-level WI joins the calling session's project unless project says otherwise
 examples:
   append three sequential tasks:
   {cmd:"create", args:{parent:1000, place:"end", dry_run:true, items:[

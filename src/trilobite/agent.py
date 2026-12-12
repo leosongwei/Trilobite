@@ -1970,6 +1970,7 @@ class Agent:
             store=self._wbs_service.store,
             kind=kind,
             author=self.name,
+            project_id=self._session_project_id(),
             lane=self._wbs_lane,
             role=self._wbs_role,
             owner_wi=self._wbs_owner_wi,
@@ -1977,6 +1978,19 @@ class Agent:
             on_wi_closed=getattr(self._wbs_service, "on_wi_closed", None),
         )
         return dispatch_json(context, args)
+
+    def _session_project_id(self) -> str | None:
+        """The project this session belongs to, read fresh from ``session.json``.
+
+        Read on demand rather than cached: the user can move a session into a
+        project while a run is in flight, and the next ``wbs create`` should
+        follow.
+        """
+        session_json = self.session_dir / "session.json"
+        try:
+            return json.loads(session_json.read_text()).get("project_id")
+        except Exception:
+            return None
 
     async def _run_subagents(self, args: dict) -> dict[str, Any]:
         """Spawn one or more subagents in parallel, gather their results."""
