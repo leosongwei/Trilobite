@@ -8,11 +8,11 @@
       <section class="todo-section">
         <button class="section-head" @click="toggle('need_you')">
           <span class="ms ms-expand section-arrow" :class="{ open: !collapsed.need_you }"></span>
-          <span class="section-title">Needs you</span>
+          <span class="section-title">Needs a human</span>
           <span class="section-count" :class="{ hot: needYou.length > 0 }">{{ needYou.length }}</span>
         </button>
         <div v-if="!collapsed.need_you" class="section-body">
-          <div v-if="!needYou.length" class="todo-hint">Nothing needs you</div>
+          <div v-if="!needYou.length" class="todo-hint">Nothing waiting for a human</div>
           <div v-for="item in needYou" :key="item.wi_number" class="todo-item">
             <div class="item-line" @click="emit('select', item.wi_number)">
               <span class="item-wi mono">{{ item.display }}</span>
