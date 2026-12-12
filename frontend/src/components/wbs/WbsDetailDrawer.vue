@@ -15,7 +15,7 @@
           :attention="wi.attention"
         />
         <div class="head-actions">
-          <button class="hbtn" :disabled="busy || !canEdit" title="Edit name/description" @click="startEdit">
+          <button class="hbtn" :disabled="busy || !detail" title="Edit name/description" @click="startEdit">
             <span class="ms ms-edit-square"></span>
           </button>
           <button
@@ -72,20 +72,28 @@
               <button class="act primary" :disabled="busy" @click="saveEdit">Save</button>
               <button class="act" :disabled="busy" @click="editing = false">Cancel</button>
             </template>
-            <span v-else-if="!canEdit" class="block-hint">Only ASN items are editable</span>
           </div>
           <template v-if="editing">
             <div class="edit-row">
               <input v-model="form.name" class="edit-input" maxlength="200" placeholder="Name" />
             </div>
             <textarea v-model="form.description" class="edit-area" maxlength="2000" rows="4" placeholder="Description"></textarea>
-            <div v-if="detail.is_atomic" class="edit-row">
+            <!-- Name and description are always editable; role and seq are
+                 structure, which only a pending item may change. -->
+            <div v-if="canEditStructure" class="edit-row">
               <input v-model="form.role" class="edit-input small" placeholder="Role" />
               <input v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="Seq" />
             </div>
           </template>
-          <div v-else-if="detail.description" class="description">{{ detail.description }}</div>
-          <div v-else class="block-hint">(no description)</div>
+          <div
+            v-else
+            class="description editable"
+            title="Double-click to edit"
+            @dblclick="startEdit"
+          >
+            {{ detail.description || '' }}
+            <span v-if="!detail.description" class="block-hint">(no description)</span>
+          </div>
         </section>
 
         <!-- prerequisites: a DAG on top of the tree -->
@@ -369,7 +377,10 @@ async function run(fn: () => Promise<unknown>): Promise<boolean> {
   }
 }
 
-const canEdit = computed(() => detail.value?.status === 'ASN')
+// Structure (role / seq) needs a pending item; prose can always be fixed.
+const canEditStructure = computed(
+  () => !!detail.value?.is_atomic && detail.value?.status === 'ASN',
+)
 
 const isUserTodo = computed(
   () => detail.value?.role === 'user' && detail.value?.status === 'ASN',
@@ -399,10 +410,10 @@ async function saveEdit() {
     return
   }
   const body: WbsUpdateBody = { name: form.name.trim(), description: form.description }
-  if (d.is_atomic) {
+  if (canEditStructure.value) {
     body.role = form.role.trim()
+    if (form.sequence_num !== d.sequence_num) body.sequence_num = form.sequence_num
   }
-  if (form.sequence_num !== d.sequence_num) body.sequence_num = form.sequence_num
   if (await run(() => patchWbsItem(d.wi_number, body))) editing.value = false
 }
 
@@ -742,6 +753,16 @@ const lineageNodes = computed<WbsItem[]>(() => {
   font-size: 11px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.description.editable {
+  cursor: text;
+  border: 1px dashed transparent;
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin-left: -4px;
+}
+.description.editable:hover {
+  border-color: var(--border);
 }
 .description {
   font-size: 12px;
