@@ -141,6 +141,9 @@
 
     <div class="ct-foot">
       <button class="ct-add" @click="add"><span class="ms ms-add"></span> 添加子任务</button>
+      <button v-if="detailedLabel" class="ct-add" @click="emit('addDetailed')">
+        <span class="ms ms-add"></span> {{ detailedLabel }}
+      </button>
       <span v-if="errors.length" class="ct-errors">{{ errors[0] }}</span>
       <span v-else-if="summary" class="ct-summary">{{ summary }}</span>
       <span class="ct-gap"></span>
@@ -179,6 +182,8 @@ const props = withDefaults(
     canReorder?: boolean
     /** When set, the footer shows this submit button (append mode). */
     actionLabel?: string
+    /** When set, the footer shows a button that opens the full create dialog. */
+    detailedLabel?: string
   }>(),
   {
     existing: () => [],
@@ -186,6 +191,7 @@ const props = withDefaults(
     title: '子 WI',
     canReorder: true,
     actionLabel: '',
+    detailedLabel: '',
   },
 )
 
@@ -196,6 +202,7 @@ const emit = defineEmits<{
   (e: 'reorder', child: WbsItem, dir: -1 | 1): void
   (e: 'move', child: WbsItem): void
   (e: 'submit'): void
+  (e: 'addDetailed'): void
 }>()
 
 const rows = computed(() => props.modelValue)
@@ -392,7 +399,9 @@ defineExpose({ errors })
 .ct-foot {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  row-gap: 6px;
+  flex-wrap: wrap;
   margin-top: 8px;
 }
 .ct-add {

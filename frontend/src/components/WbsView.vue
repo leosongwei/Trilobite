@@ -126,6 +126,7 @@
       @changed="onChanged"
       @open-session="openSession"
       @select="selectItem"
+      @add-detailed="openDetailedCreate"
     />
 
     <WbsItemDialog
@@ -347,6 +348,14 @@ function onChanged() {
 function openSession(sessionId: string) {
   detail.value = null
   void selectSession(sessionId)
+}
+
+// "添加子任务（详细）": close the drawer so the dialog is not layered on top
+// of it, then open the regular create dialog with this WI as the parent -- that
+// is the only path that can add a decomposition node (children of children).
+function openDetailedCreate(wi: number) {
+  detail.value = null
+  openDialog(wi)
 }
 
 function openDialog(parent: number | null) {

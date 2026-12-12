@@ -1,6 +1,7 @@
 <template>
   <div class="drawer-overlay" @click.self="emit('close')">
-    <aside class="drawer">
+    <aside class="drawer" :style="{ width: `${width}px` }">
+      <div class="drawer-grip" title="拖动调整宽度" @pointerdown="startResize"></div>
       <header class="drawer-head">
         <div class="head-title">
           <span class="head-wi mono">{{ wi?.display }}</span>
@@ -137,11 +138,13 @@
             :busy="busy"
             :title="`子任务 ${(detail.children ?? []).length + newChildren.length} 项`"
             action-label="追加"
+            detailed-label="添加子任务（详细）"
             @select="emit('select', $event)"
             @open-session="emit('openSession', $event)"
             @reorder="reorder"
             @move="startMove"
             @submit="appendChildren"
+            @add-detailed="emit('addDetailed', detail.wi_number)"
           />
           <div v-if="moving" class="move-bar">
             <span>把 <span class="mono">{{ formatWi(moving) }}</span> 移动到</span>
@@ -221,6 +224,8 @@ const emit = defineEmits<{
   changed: []
   openSession: [sessionId: string]
   select: [wi: number]
+  /** Ask the view to open the full create dialog under this WI. */
+  addDetailed: [wi: number]
 }>()
 
 const {
@@ -243,11 +248,40 @@ const error = ref('')
 const editing = ref(false)
 const comment = ref('')
 const moving = ref<number | null>(null)
+const WIDTH_KEY = 'trilobite.wbs.drawer-width'
+const MIN_WIDTH = 460
+const width = ref(loadWidth())
 /** Children being typed into the table; they become WIs on 追加. */
 const newChildren = ref<ChildRow[]>([])
 const moveTarget = ref(0)
 
 const form = reactive({ name: '', description: '', role: '', sequence_num: 0 })
+
+function loadWidth(): number {
+  const raw = Number(localStorage.getItem(WIDTH_KEY))
+  return Number.isFinite(raw) && raw >= MIN_WIDTH ? raw : 640
+}
+
+/** Drag the left edge: the drawer is right-aligned, so leftward drag widens it. */
+function startResize(event: PointerEvent) {
+  if (event.button !== 0) return
+  event.preventDefault()
+  const startX = event.clientX
+  const startWidth = width.value
+  const max = () => Math.min(window.innerWidth - 80, 1600)
+
+  const onMove = (e: PointerEvent) => {
+    const next = Math.round(startWidth + (startX - e.clientX))
+    width.value = Math.max(MIN_WIDTH, Math.min(max(), next))
+  }
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    localStorage.setItem(WIDTH_KEY, String(width.value))
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
 
 function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -533,6 +567,7 @@ const lineageNodes = computed<WbsItem[]>(() => {
   justify-content: flex-end;
 }
 .drawer {
+  position: relative;
   width: 640px;
   max-width: 96vw;
   height: 100%;
@@ -541,6 +576,19 @@ const lineageNodes = computed<WbsItem[]>(() => {
   display: flex;
   flex-direction: column;
   box-shadow: -8px 0 32px rgba(0, 0, 0, 0.45);
+}
+.drawer-grip {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 2;
+}
+.drawer-grip:hover {
+  background: var(--accent-focus, #4a7dff);
+  opacity: 0.5;
 }
 .drawer-head {
   display: flex;
