@@ -20,7 +20,7 @@
 
 ## 语义
 
-- **原子 WI**（没有子 WI）可执行，必须带 `role`；带子 WI 的是分解节点，`role`/`lane` 为空，状态由子 WI 推导：所有子项进入终态即自动 `CLS`。向已关闭的**分解**节点追加任务会让它重新打开（`ASN`），原子终态不可回退。
+- **原子 WI**（没有子 WI）可执行，带 `role`；**role 缺省是 `user`**（人工任务），所以"没写角色"永远等于"这件事人来做"，不会出现无主的任务。带子 WI 的是分解节点，`role`/`lane` 为空，状态由子 WI 推导：所有子项进入终态即自动 `CLS`。向已关闭的**分解**节点追加任务会让它重新打开（`ASN`），原子终态不可回退。
 - **状态**：`ASN`（待派发）→ `WRK`（执行中）→ `CLS`/`CAN`；`CLS`/`CAN` 是终态。
 - **序号**：`sequence_num` 是执行档位，档内全部终态后下一档才开始。默认步长 100，插到中间时在缝隙里取号，缝隙不够就整层重排（同序号的并行档保持成组，不会被拆散）。
 - **lane（并行通道，agent 侧概念）**：`lane` 缺省等于 `role`。**同一序号 + 不同 lane = 同时跑**（各自的会话）；同 lane 串行。同 owner 同 lane 的所有 WI 复用同一个会话，所以评审者天然带着上一轮的上下文；跨 owner 不复用（上下文隔离）。一个 lane 只能属于一个 role。**界面不呈现也不让用户填 lane**：用户说"这几个同时做"，由 agent 用同序号 + 各自 lane 表达；`wbs get`/`list` 对 agent 可见。
@@ -66,7 +66,7 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 
 ## 前端
 
-`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 等待闸口 / 排队中 + issues）、`WbsDetailDrawer`（字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置 + `dry_run` 预览）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
+`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 等待闸口 / 排队中 + issues）、`WbsDetailDrawer`（字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置 + `dry_run` 预览；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（子 WI 表格编辑器：名称/角色/序号/评审，可增删行，角色留空即 `user`）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
 
 ## 代码
 

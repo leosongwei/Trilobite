@@ -648,10 +648,15 @@ class WorkItemStore:
             seq = raw.get("seq", raw.get("sequence_num", raw.get("sequence")))
             review = raw.get("review", raw.get("is_review_wi"))
             children = raw.get("children") or raw.get("tasks") or []
+            role = (str(raw["role"]).strip() if raw.get("role") else None)
+            if not children and not role:
+                # A leaf always runs as some role; an omitted role means "a
+                # human does it", never an unowned task.
+                role = USER_ROLE
             spec = {
                 "name": name,
                 "description": _clean_text(description, "description", DESC_MAX),
-                "role": (str(raw["role"]).strip() if raw.get("role") else None),
+                "role": role,
                 "lane": lane,
                 "seq": seq,
                 "is_review_wi": bool(review),
@@ -1003,7 +1008,10 @@ class WorkItemStore:
                 )
             new_role = str(role).strip() or None
             if new_role is None:
-                raise WbsError("Error: an atomic WI needs a role; cancel it instead.")
+                raise WbsError(
+                    'Error: an atomic WI needs a role; use "user" for a human task '
+                    "or cancel it instead."
+                )
             updates["role"] = new_role
         if lane != "keep":
             if not atomic:

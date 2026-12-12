@@ -158,10 +158,16 @@ COMMANDS: dict[str, Command] = {
             ("anchor", "int", "sibling WI used by place=before/after"),
             ("project", "str", "project id / unique prefix / name — top-level only"),
             ("dry_run", "bool", "preview the sequence numbers, nothing is written"),
-            ("items", "list", "[{name, description?, role?, seq?, lane?, review?, children?}]"),
+            (
+                "items",
+                "list",
+                "[{name, description?, role?, seq?, lane?, review?, children?}] — "
+                'a leaf without "role" becomes a human task (role "user")',
+            ),
         ],
         notes=[
             "a node with children is not executable and must not carry role/review",
+            'a leaf with no role is a human task (role "user" is implied)', 
             "creating never starts a run — put a role=\"user\" item first to gate the rest",
             "same lane + same parent ⇒ same session, run in sequence order",
             "same seq + different lane ⇒ separate sessions, run at the same time",

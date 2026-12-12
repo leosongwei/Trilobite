@@ -70,7 +70,7 @@
           </div>
           <div class="form-row">
             <label class="field-label">角色</label>
-            <input v-model="role" class="input small" placeholder="builder / reviewer / user" />
+            <input v-model="role" class="input small" placeholder="留空 = user（你来做）" />
             <div class="quick-roles">
               <button v-for="r in ROLE_PRESETS" :key="r" class="chip-btn" @click="role = r">{{ r }}</button>
             </div>
@@ -81,9 +81,18 @@
           </div>
           <div class="form-row">
             <label class="field-label">评审 WI</label>
-            <input v-model="isReview" type="checkbox" :disabled="!role.trim()" />
-            <span class="field-hint">仅在有角色时可用</span>
+            <input v-model="isReview" type="checkbox" :disabled="hasChildRows" />
+            <span class="field-hint">
+              {{
+                hasChildRows
+                  ? '有子 WI 时该 WI 是分解节点，不能当任务执行'
+                  : '人工闸口：通过 / 驳回由你点'
+              }}
+            </span>
           </div>
+
+          <!-- children: every row is an atomic task by default -->
+          <WbsChildTable v-model="childRows" />
         </template>
 
         <!-- batch -->
@@ -196,6 +205,7 @@ import { computed, ref, watch } from 'vue'
 import { useStore } from '../../store'
 import type { WbsWriteResult } from '../../types'
 import WbsTemplateForm from './WbsTemplateForm.vue'
+import WbsChildTable, { type ChildRow } from './WbsChildTable.vue'
 
 const props = defineProps<{
   open: boolean
@@ -240,6 +250,9 @@ const description = ref('')
 const role = ref('')
 const seqInput = ref('')
 const isReview = ref(false)
+/** Sub-items of the WI being created; each row is an atomic task. */
+const childRows = ref<ChildRow[]>([])
+const hasChildRows = computed(() => childRows.value.length > 0)
 
 const batchText = ref('')
 const templateId = ref<string | null>(null)
@@ -270,6 +283,7 @@ watch(
     role.value = ''
     seqInput.value = ''
     isReview.value = false
+    childRows.value = []
     batchText.value = ''
     previewResult.value = null
     previewOpen.value = true
@@ -437,13 +451,32 @@ function itemPayload(): Record<string, unknown>[] {
     }))
   }
   const seq = seqInput.value.trim() ? Number(seqInput.value) : null
+  // A WI with children is a grouping node: it carries no role/review flag and
+  // its children are the executable (atomic) tasks. Without children the WI is
+  // itself a task; an empty role means "a human does it" (backend defaults it
+  // to "user" too, so the tool/REST paths agree).
+  if (hasChildRows.value) {
+    return [
+      {
+        name: name.value.trim(),
+        description: description.value,
+        sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
+        children: childRows.value.map((row) => ({
+          name: row.name.trim(),
+          role: row.role.trim() || 'user',
+          sequence_num: row.seq.trim() ? Number(row.seq) : null,
+          is_review_wi: row.review,
+        })),
+      },
+    ]
+  }
   return [
     {
       name: name.value.trim(),
       description: description.value,
-      role: role.value.trim() || null,
+      role: role.value.trim() || 'user',
       sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
-      is_review_wi: isReview.value && !!role.value.trim(),
+      is_review_wi: isReview.value,
     },
   ]
 }
