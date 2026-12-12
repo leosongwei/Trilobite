@@ -201,9 +201,11 @@ function isTodo(item: WbsItem): boolean {
   font-size: 14px;
   text-align: center;
   transition: transform 0.12s;
+  /* ms-expand points down; rotate to point right when collapsed. */
+  transform: rotate(-90deg);
 }
 .tree-arrow.open {
-  transform: rotate(90deg);
+  transform: none;
 }
 .tree-arrow.hidden {
   visibility: hidden;

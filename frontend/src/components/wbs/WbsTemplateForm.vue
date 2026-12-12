@@ -366,9 +366,11 @@ async function apply() {
   font-size: 13px;
   color: var(--text-muted);
   transition: transform 0.12s;
+  /* ms-expand points down; rotate to point right when collapsed. */
+  transform: rotate(-90deg);
 }
 .preview-arrow.open {
-  transform: rotate(90deg);
+  transform: none;
 }
 .preview-warn {
   font-size: 10px;

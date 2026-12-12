@@ -243,9 +243,11 @@ function duration(start: number | null): string {
   font-size: 14px;
   color: var(--text-muted);
   transition: transform 0.12s;
+  /* ms-expand points down; rotate to point right when collapsed. */
+  transform: rotate(-90deg);
 }
 .section-arrow.open {
-  transform: rotate(90deg);
+  transform: none;
 }
 .section-title {
   flex: 1;
