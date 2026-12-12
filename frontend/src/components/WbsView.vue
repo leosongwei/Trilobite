@@ -131,7 +131,7 @@
     <WbsItemDialog
       :open="dialogOpen"
       :parent-wi="dialogParent"
-      :project-default="projectFilter"
+      :project-filter="projectFilter"
       @close="dialogOpen = false"
       @created="onCreated"
     />

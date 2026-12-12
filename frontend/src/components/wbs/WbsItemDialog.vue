@@ -210,8 +210,8 @@ import WbsChildTable, { type ChildRow } from './WbsChildTable.vue'
 const props = defineProps<{
   open: boolean
   parentWi: number | null
-  /** Project to start with — the view's active project filter, if any. */
-  projectDefault?: string | null
+  /** Project filter currently applied to the view, if any. */
+  projectFilter?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -220,6 +220,21 @@ const emit = defineEmits<{
 }>()
 
 const { state, createWbsItems } = useStore()
+
+/**
+ * Which project a new top-level WI lands in by default. The session's own
+ * project wins -- that is "where I am working"; the view filter is only a
+ * browsing aid and is often "all projects". Falls back to the filter, then
+ * to no project.
+ */
+const defaultProjectId = computed<string | null>(() => {
+  const session = state.sessions.find((s) => s.id === state.currentSession)
+  const known = (id: string | null | undefined) =>
+    !!id && state.wbs.projects.some((p) => p.id === id)
+  if (known(session?.project_id)) return session?.project_id ?? null
+  if (known(props.projectFilter)) return props.projectFilter ?? null
+  return null
+})
 
 const ROLE_PRESETS = ['builder', 'reviewer', 'user']
 
@@ -277,7 +292,7 @@ watch(
     if (!open) return
     tab.value = 'blank'
     parentInput.value = props.parentWi ? String(props.parentWi) : ''
-    projectId.value = props.projectDefault ?? null
+    projectId.value = defaultProjectId.value
     place.value = 'end'
     anchorInput.value = ''
     name.value = ''
