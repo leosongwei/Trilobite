@@ -72,7 +72,7 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 
 ## 前端
 
-`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转；行内按钮：详情、未终态给「取消」、已终态给「删除」）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 排队中 + issues）、`WbsDetailDrawer`（字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置，提交即写入——没有 dry run 确认步；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（子 WI 表格编辑器：名称/描述/角色/序号/评审，可增删行，角色留空即 `user`）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
+`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转；行内按钮：详情、未终态给「取消」、已终态给「删除」）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 排队中 + issues）、`WbsDetailDrawer`（字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置，提交即写入——没有 dry run 确认步；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（**唯一的子任务编辑器，创建对话框与详情抽屉共用**：已存在的子 WI 以只读行列在上方（序号/状态/会话，ASN 行可 ↑↓ 调序与「移动」），下面逐行输入新子任务（名称/描述/角色/序号/评审），角色留空即 `user`；抽屉里填完点【追加 N 项】= `POST /items/{wi}/children` 立刻落库，创建对话框里则由底部的【创建】一并写入）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
 
 ## 代码
 

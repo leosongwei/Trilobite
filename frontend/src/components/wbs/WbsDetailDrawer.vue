@@ -129,90 +129,31 @@
           </div>
         </section>
 
-        <!-- children -->
+        <!-- children: same editor as the create dialog, existing items inline -->
         <section class="block">
-          <div class="block-head">
-            <span class="block-title">子任务</span>
-            <span class="block-hint">{{ (detail.children ?? []).length }} 项</span>
+          <WbsChildTable
+            v-model="newChildren"
+            :existing="detail.children ?? []"
+            :busy="busy"
+            :title="`子任务 ${(detail.children ?? []).length + newChildren.length} 项`"
+            action-label="追加"
+            @select="emit('select', $event)"
+            @open-session="emit('openSession', $event)"
+            @reorder="reorder"
+            @move="startMove"
+            @submit="appendChildren"
+          />
+          <div v-if="moving" class="move-bar">
+            <span>把 <span class="mono">{{ formatWi(moving) }}</span> 移动到</span>
+            <select v-model.number="moveTarget" class="move-select">
+              <option :value="0" disabled>选择目标父 WI</option>
+              <option v-for="t in moveTargets" :key="t.wi_number" :value="t.wi_number">
+                {{ t.display }} {{ t.name }}
+              </option>
+            </select>
+            <button class="act primary" :disabled="busy || !moveTarget" @click="confirmMove">确认</button>
+            <button class="act" @click="moving = null">取消</button>
           </div>
-          <div v-if="(detail.children ?? []).length" class="child-table">
-            <div class="child-row head">
-              <span class="c-seq">序号</span>
-              <span class="c-role">角色</span>
-              <span class="c-wi">WI</span>
-              <span class="c-name">名称</span>
-              <span class="c-status">状态</span>
-              <span class="c-session">会话</span>
-              <span class="c-actions"></span>
-            </div>
-            <div
-              v-for="child in detail.children"
-              :key="child.wi_number"
-              class="child-row"
-              :class="{ parallel: child.parallel_peers.length > 0 }"
-              @click="emit('select', child.wi_number)"
-            >
-              <span class="c-seq mono">
-                <span v-if="child.parallel_peers.length" class="parallel-mark">∥</span>{{ child.sequence_num }}
-              </span>
-              <span class="c-role">
-                {{ child.role || '-' }}
-              </span>
-              <span class="c-wi mono">{{ child.display }}</span>
-              <span class="c-name" :title="child.name">{{ child.name }}</span>
-              <span class="c-status">
-                <WbsStatusBadge :status="child.status" :review-result="child.review_result" :attention="child.attention" />
-              </span>
-              <span class="c-session">
-                <button
-                  v-if="child.sessions.length"
-                  class="link mono"
-                  @click.stop="emit('openSession', child.sessions[0].session_id)"
-                >
-                  {{ child.sessions[0].role }}
-                </button>
-                <span v-else class="muted">-</span>
-              </span>
-              <span class="c-actions">
-                <button
-                  class="row-btn"
-                  title="上移"
-                  :disabled="busy || child.status !== 'ASN'"
-                  @click.stop="reorder(child, -1)"
-                >
-                  ↑
-                </button>
-                <button
-                  class="row-btn"
-                  title="下移"
-                  :disabled="busy || child.status !== 'ASN'"
-                  @click.stop="reorder(child, 1)"
-                >
-                  ↓
-                </button>
-                <button
-                  class="row-btn"
-                  title="移动到其它父 WI"
-                  :disabled="busy || child.status !== 'ASN'"
-                  @click.stop="startMove(child)"
-                >
-                  移动
-                </button>
-              </span>
-            </div>
-            <div v-if="moving" class="move-bar">
-              <span>把 <span class="mono">{{ formatWi(moving) }}</span> 移动到</span>
-              <select v-model.number="moveTarget" class="move-select">
-                <option :value="0" disabled>选择目标父 WI</option>
-                <option v-for="t in moveTargets" :key="t.wi_number" :value="t.wi_number">
-                  {{ t.display }} {{ t.name }}
-                </option>
-              </select>
-              <button class="act primary" :disabled="busy || !moveTarget" @click="confirmMove">确认</button>
-              <button class="act" @click="moving = null">取消</button>
-            </div>
-          </div>
-          <div v-else class="block-hint">原子任务，无子任务</div>
         </section>
 
         <!-- notes -->
@@ -270,6 +211,8 @@ import type { WbsItem } from '../../types'
 import type { WbsUpdateBody } from '../../api'
 import { useStore } from '../../store'
 import WbsStatusBadge from './WbsStatusBadge.vue'
+import WbsChildTable from './WbsChildTable.vue'
+import { childRowsToItems, type ChildRow } from './childRows'
 
 const props = defineProps<{ wi: WbsItem | null }>()
 
@@ -290,6 +233,7 @@ const {
   reviewWbsItem,
   retryWbsItem,
   commentWbsItem,
+  createWbsChildren,
   deleteWbsItem,
 } = useStore()
 
@@ -299,6 +243,8 @@ const error = ref('')
 const editing = ref(false)
 const comment = ref('')
 const moving = ref<number | null>(null)
+/** Children being typed into the table; they become WIs on 追加. */
+const newChildren = ref<ChildRow[]>([])
 const moveTarget = ref(0)
 
 const form = reactive({ name: '', description: '', role: '', sequence_num: 0 })
@@ -335,6 +281,7 @@ watch(
       moving.value = null
       error.value = ''
       comment.value = ''
+      newChildren.value = []
     }
     if (wi && wi.children === undefined) await refresh()
   },
@@ -515,6 +462,17 @@ async function reorder(child: WbsItem, dir: -1 | 1) {
   const other = kids[index + dir]
   if (!other || other.sequence_num === child.sequence_num) return
   await run(() => patchWbsItem(child.wi_number, { sequence_num: other.sequence_num }))
+}
+
+/** Write the drafted rows under this WI, then reload the detail. */
+async function appendChildren() {
+  const d = detail.value
+  if (!d || !newChildren.value.length) return
+  const items = childRowsToItems(newChildren.value)
+  if (await run(() => createWbsChildren(d.wi_number, { items }))) {
+    newChildren.value = []
+    await refresh()
+  }
 }
 
 function startMove(child: WbsItem) {
@@ -791,100 +749,6 @@ const lineageNodes = computed<WbsItem[]>(() => {
 }
 .act:disabled {
   opacity: 0.45;
-  cursor: default;
-}
-.child-table {
-  font-size: 12px;
-}
-.child-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 4px;
-  border-radius: 3px;
-  cursor: pointer;
-}
-.child-row:hover {
-  background: var(--bg-hover);
-}
-.child-row.head {
-  color: var(--text-muted);
-  font-size: 10px;
-  cursor: default;
-  border-bottom: 1px solid var(--border-faint);
-}
-.child-row.head:hover {
-  background: none;
-}
-.child-row.parallel .c-seq {
-  border-left: 2px solid var(--accent-focus);
-  padding-left: 3px;
-}
-.c-seq {
-  width: 58px;
-  flex-shrink: 0;
-  color: var(--text-faint);
-}
-.c-role {
-  width: 96px;
-  flex-shrink: 0;
-  color: var(--text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.c-wi {
-  width: 68px;
-  flex-shrink: 0;
-  color: var(--accent-text);
-}
-.c-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-bright);
-}
-.c-status {
-  width: 84px;
-  flex-shrink: 0;
-}
-.c-session {
-  width: 76px;
-  flex-shrink: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.c-actions {
-  display: flex;
-  gap: 2px;
-  width: 84px;
-  justify-content: flex-end;
-  flex-shrink: 0;
-}
-.parallel-mark {
-  color: var(--accent-link);
-  margin-right: 2px;
-}
-.row-btn {
-  background: none;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 11px;
-  padding: 0 3px;
-  opacity: 0;
-}
-.child-row:hover .row-btn {
-  opacity: 1;
-}
-.row-btn:hover:not(:disabled) {
-  color: var(--text-bright);
-}
-.row-btn:disabled {
-  opacity: 0.2;
   cursor: default;
 }
 .move-bar {

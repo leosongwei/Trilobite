@@ -1196,7 +1196,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | `components/wbs/WbsTableView.vue` | 过滤器（chip + 添加面板）+ 总表（列/排序/hover 动作） |
 | `components/wbs/WbsTreeView.vue` | 递归树（`Set` 展开态 + localStorage） |
 | `components/wbs/WbsTodoPanel.vue` | 四段待办（需你处理/进行中/排队中 + issues） |
-| `components/wbs/WbsDetailDrawer.vue` | 详情/编辑/动作/子任务表/notes 时间线/迭代链 |
+| `components/wbs/WbsDetailDrawer.vue` | 详情/编辑/动作/子任务表（与创建对话框共用 `WbsChildTable`，可直接追加新子任务）/notes 时间线/迭代链 |
 | `components/wbs/WbsItemDialog.vue` | 新建对话框：`空白` / `批量` / `从模板` 三个 Tab，含父 WI 树选择器与校验 |
 | `components/wbs/WbsTemplateForm.vue` | 模板实例化面板：模板下拉（含无效模板的 errors）+ 参数表单（required/default/description）+ 结构预览（占位符已替换） |
 | `components/wbs/WbsStatusBadge.vue` | 状态/角色/attention 徽章（统一配色） |

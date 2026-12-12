@@ -176,7 +176,8 @@ import { computed, ref, watch } from 'vue'
 import { useStore } from '../../store'
 import type { WbsWriteResult } from '../../types'
 import WbsTemplateForm from './WbsTemplateForm.vue'
-import WbsChildTable, { type ChildRow } from './WbsChildTable.vue'
+import WbsChildTable from './WbsChildTable.vue'
+import { childRowsToItems, type ChildRow } from './childRows'
 
 const props = defineProps<{
   open: boolean
@@ -422,13 +423,7 @@ function itemPayload(): Record<string, unknown>[] {
         name: name.value.trim(),
         description: description.value,
         sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
-        children: childRows.value.map((row) => ({
-          name: row.name.trim(),
-          description: row.description.trim(),
-          role: row.role.trim() || 'user',
-          sequence_num: row.seq.trim() ? Number(row.seq) : null,
-          is_review_wi: row.review,
-        })),
+        children: childRowsToItems(childRows.value),
       },
     ]
   }
