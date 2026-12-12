@@ -463,6 +463,7 @@ function itemPayload(): Record<string, unknown>[] {
         sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
         children: childRows.value.map((row) => ({
           name: row.name.trim(),
+          description: row.description.trim(),
           role: row.role.trim() || 'user',
           sequence_num: row.seq.trim() ? Number(row.seq) : null,
           is_review_wi: row.review,

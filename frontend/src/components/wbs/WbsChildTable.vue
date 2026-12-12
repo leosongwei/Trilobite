@@ -10,6 +10,7 @@
     <div v-if="rows.length" class="ct-grid" :class="{ 'with-review': anyReview }">
       <div class="ct-row ct-labels">
         <span>名称</span>
+        <span>描述</span>
         <span>角色</span>
         <span>序号</span>
         <span>评审</span>
@@ -21,6 +22,14 @@
           class="input small"
           maxlength="200"
           :placeholder="`子任务 ${i + 1}`"
+          @input="touch"
+        />
+        <input
+          v-model="row.description"
+          class="input small"
+          maxlength="2000"
+          placeholder="描述（可选）"
+          :title="row.description"
           @input="touch"
         />
         <input
@@ -67,6 +76,7 @@ import { computed } from 'vue'
 
 export interface ChildRow {
   name: string
+  description: string
   role: string
   seq: string
   review: boolean
@@ -104,7 +114,7 @@ function emitRows(next: ChildRow[]) {
 }
 
 function add() {
-  emitRows([...rows.value, { name: '', role: '', seq: '', review: false }])
+  emitRows([...rows.value, { name: '', description: '', role: '', seq: '', review: false }])
 }
 
 function remove(index: number) {
@@ -154,7 +164,7 @@ defineExpose({ errors })
 }
 .ct-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px 72px 34px 26px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 92px 64px 32px 24px;
   gap: 6px;
   align-items: center;
 }
