@@ -1576,6 +1576,7 @@ async def wbs_comment(wi: str, req: WbsCommentRequest):
 
 @app.delete("/api/wbs/items/{wi}")
 async def wbs_delete_item(wi: str):
+    """Delete a subtree recursively. Running items are refused, closed ones are fine."""
     store = _wbs_store()
     try:
         deleted = store.delete_subtree(parse_wi(wi))

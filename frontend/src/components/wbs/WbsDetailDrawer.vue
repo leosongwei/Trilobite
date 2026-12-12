@@ -25,7 +25,14 @@
           >
             <span class="ms ms-close"></span>
           </button>
-          <button class="hbtn danger" :disabled="busy" title="删除子树" @click="removeItem">删除</button>
+          <button
+            class="hbtn danger"
+            :disabled="busy || !detail || hasRunning"
+            :title="hasRunning ? '子树里有正在执行的任务，先取消或等它结束' : '递归删除整棵子树（含已完成的）'"
+            @click="removeItem"
+          >
+            删除
+          </button>
           <button class="hbtn" title="关闭" @click="emit('close')"><span class="ms ms-close"></span></button>
         </div>
       </header>
@@ -455,10 +462,30 @@ async function retry() {
   await run(() => retryWbsItem(d.wi_number))
 }
 
+function countSubtree(item: WbsItem): number {
+  return 1 + (item.children || []).reduce((sum, child) => sum + countSubtree(child), 0)
+}
+
+/** A running atomic task anywhere below (or on) this item blocks deletion. */
+const hasRunning = computed(() => {
+  const walk = (item: WbsItem): boolean => {
+    if (item.status === 'WRK' && !(item.children && item.children.length)) return true
+    return (item.children || []).some(walk)
+  }
+  return detail.value ? walk(detail.value) : false
+})
+
 async function removeItem() {
   const d = detail.value
   if (!d) return
-  if (!confirm(`删除 ${d.display}「${d.name}」及其整个子树？此操作不可撤销。`)) return
+  const count = countSubtree(d)
+  const scope = count > 1 ? `及其 ${count - 1} 个子任务` : ''
+  if (
+    !confirm(
+      `递归删除 ${d.display}「${d.name}」${scope}？\n已完成的任务也会一起删除，工作项的历史随之消失。`,
+    )
+  )
+    return
   busy.value = true
   error.value = ''
   try {

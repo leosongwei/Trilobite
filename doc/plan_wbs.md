@@ -1148,7 +1148,7 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | `POST` | `/items/{wi}/review` | 人工评审：`{passed, notes}` |
 | `POST` | `/items/{wi}/retry` | 清 `attention`、lane 会话 `stopped→idle`、WI → `ASN` |
 | `POST` | `/items/{wi}/comments` | 追加用户 note：`{text}` |
-| `DELETE` | `/items/{wi}` | 删除子树（仅当子树内无 `WRK`/`CLS`；否则 409） |
+| `DELETE` | `/items/{wi}` | 递归删除整棵子树（含 `CLS`/`CAN`）；子树里只要没有正在执行的原子 WI 就允许，否则 409 |
 | `GET` | `/todo` | 待办数据：`{need_you: [...], running: [...], gated: [...], queued: [...], issues: [...]}` |
 | `GET` | `/events?limit=200&wi=` | 审计/活动流（排障与"最近发生了什么"） |
 
@@ -1224,7 +1224,8 @@ sidebar 顶部创建栏由 `[+ Session][+ Chat][+ Project]` 改为：
 | 用户在 WBS 会话里闲聊/插话 | 允许（steering 语义）；只要 WI 未关闭，调度器照常按"是否已关闭"推进 |
 | 用户中断正在跑的 WBS 会话 | WI 置 `attention='interrupted'`、会话 `state='stopped'`，不自动重派；待办给【重试】【取消】 |
 | 用户删除被 WBS 引用的会话 | `409`，提示先处理 WI（避免悬空引用） |
-| 删除 owner WI | 级联删除子孙、lane 会话行、notes；会话目录保留（历史可读） |
+| 删除 owner WI | 递归删除子孙（含已完成的）、lane 会话行、notes；迭代拷贝的 `iteration_of` 回指先置空；会话目录保留（历史可读） |
+| 删除含正在执行的原子 WI 的子树 | 拒绝（409）：先取消或等它结束；分解节点的 `WRK` 不算（那只是子孙在跑） |
 | 项目 working_dir 被删/改名 | 该项目 WI 暂停派发 + 待办 issues 提示 |
 | 全局并发上限 `max_auto_sessions`（默认 4）触及 | 调度器本轮不派发（WI 保持 `ASN`，下一 tick 重试），UI 顶栏显示 `自动会话 4/4` 且待办里标"因并发上限排队" |
 | `task` 一次请求的 subagent 数超过剩余配额 | 前几个立刻跑，其余排在 `acquire()` 上（`queued` 状态），随配额释放依次启动 |

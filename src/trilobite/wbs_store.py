@@ -1487,15 +1487,25 @@ class WorkItemStore:
                 walk(child)
 
         walk(rows)
-        bad = [r for r in flat if r["status"] in (STATUS_WRK, STATUS_CLS)]
-        if bad:
+        # Anything not currently executing may be deleted -- including
+        # completed (CLS) items, which is what a finished tree needs for
+        # clean-up. Only an atomic item with a run in flight is refused; a
+        # grouping node is "WRK" merely because one of its descendants is.
+        running = [r for r in flat if r["status"] == STATUS_WRK and not r.get("children")]
+        if running:
             raise WbsError(
-                "Error: cannot delete a subtree containing working or closed items "
-                f"({format_wi(bad[0]['wi_number'])})."
+                f"Error: {format_wi(running[0]['wi_number'])} is still running; "
+                "cancel it (or wait for it to finish) first."
             )
         parent = self.must_get(wi)["parent_wi"]
         deleted = [r["wi_number"] for r in flat]
         with self.db.transaction():
+            # ``iteration_of`` has no ON DELETE action, so drop the copies'
+            # back-references before the originals disappear.
+            self.db.conn.executemany(
+                "UPDATE work_items SET iteration_of = NULL, updated_at = ? WHERE iteration_of = ?",
+                [(now(), n) for n in deleted],
+            )
             self.db.conn.execute("DELETE FROM work_items WHERE wi_number = ?", (wi,))
             self.db.conn.executemany(
                 "DELETE FROM wi_lane_sessions WHERE owner_wi = ?",
@@ -1503,7 +1513,7 @@ class WorkItemStore:
             )
             self._settle(parent)
             self._bump()
-            self.add_event(wi, None, "delete", {"deleted": [r["wi_number"] for r in flat]})
+            self.add_event(wi, None, "delete", {"deleted": deleted})
         return len(flat)
 
     def clear_attention(self, wi: int) -> None:
