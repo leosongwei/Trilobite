@@ -640,7 +640,7 @@ class WorkItemStore:
                 queued.append(row)
             if row["status"] in (STATUS_ASN, STATUS_WRK) and row["is_atomic"] and row["role"]:
                 if self.working_dir_of(row["wi_number"]) is None:
-                    issues.append({**row, "issue": "工作目录未知（无项目且未记录 work_dir）"})
+                    issues.append({**row, "issue": "unknown working dir (no project and no recorded work_dir)"})
                 cancelled = [
                     format_wi(dep)
                     for dep in row.get("depends_on") or []
@@ -648,7 +648,7 @@ class WorkItemStore:
                 ]
                 if cancelled:
                     issues.append(
-                        {**row, "issue": f"前置工作已取消：{', '.join(cancelled)}——这个 WI 永远不会开跑"}
+                        {**row, "issue": f"prerequisite cancelled: {', '.join(cancelled)} -- this WI will never run"}
                     )
         running.sort(key=lambda r: r["wi_number"])
         need_you.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
@@ -893,7 +893,7 @@ class WorkItemStore:
                     parent_row["wi_number"],
                     author,
                     "system",
-                    f"追加 {nodes} 个任务，分解节点重新打开",
+                    f"{nodes} tasks appended, grouped item reopened",
                 )
             self._bump()
             self.add_event(
@@ -1381,7 +1381,7 @@ class WorkItemStore:
             if "project_id" in updates:
                 self._cascade_project(wi, updates["project_id"])
             if new_parent != row["parent_wi"]:
-                self.add_note(wi, author, "system", f"移动到 {format_wi(new_parent)} 下")
+                self.add_note(wi, author, "system", f"moved under {format_wi(new_parent)}")
                 self._settle(row["parent_wi"])
                 self._settle(new_parent)
             self._bump()
@@ -1479,7 +1479,7 @@ class WorkItemStore:
                 "WHERE wi_number = ?",
                 (now(), now(), wi),
             )
-            self.add_note(wi, "scheduler", "complete", "所有子任务完成，分解节点自动关闭")
+            self.add_note(wi, "scheduler", "complete", "all subtasks finished, grouped item closed")
             wi = row["parent_wi"]
 
     def _activate_ancestors(self, wi: int | None) -> None:
@@ -1511,7 +1511,7 @@ class WorkItemStore:
             session = self.ensure_lane_session(
                 row["parent_wi"], lane, row["role"], session_id, "assigned", wi
             )
-            self.add_note(wi, "scheduler", "start", f"派发给 lane {lane} 的会话")
+            self.add_note(wi, "scheduler", "start", f"dispatched to the lane {lane} session")
             self._bump()
             self.add_event(wi, session_id, "dispatch", {"lane": lane})
         return session
@@ -1714,7 +1714,7 @@ class WorkItemStore:
         )
         wi = int(cur.lastrowid)
         created = [wi]
-        self.add_note(wi, "scheduler", "system", f"由 {format_wi(iteration_of)} 第 {iteration} 次迭代生成")
+        self.add_note(wi, "scheduler", "system", f"iteration {iteration} of {format_wi(iteration_of)}")
         for child in self.children_of(row["wi_number"]):
             created.extend(
                 self._clone_subtree(
@@ -1745,7 +1745,7 @@ class WorkItemStore:
                     self.set_lane_session_state(
                         row["parent_wi"], lane, "idle", current_wi=None, nudges=0
                     )
-            self.add_note(wi, author, "system", "重试：回到待派发")
+            self.add_note(wi, author, "system", "retried: back to pending")
             self._bump()
             self.add_event(wi, None, "retry", None)
         return {"wi_number": wi, "status": STATUS_ASN}
@@ -1824,7 +1824,7 @@ class WorkItemStore:
                         (now(), row["wi_number"]),
                     )
                     self.add_note(
-                        row["wi_number"], "scheduler", "system", "所属项目已删除，改为无项目"
+                        row["wi_number"], "scheduler", "system", "project deleted, moved to no project"
                     )
                     fixed.append(row["wi_number"])
             if fixed:

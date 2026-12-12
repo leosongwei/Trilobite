@@ -6,17 +6,17 @@
           <th class="col-wi sortable" @click="sortBy('wi_number')">
             WI<span class="sort-mark">{{ mark('wi_number') }}</span>
           </th>
-          <th class="col-name">名称</th>
-          <th class="col-role">角色</th>
+          <th class="col-name">Name</th>
+          <th class="col-role">Role</th>
           <th class="col-status sortable" @click="sortBy('status')">
-            状态<span class="sort-mark">{{ mark('status') }}</span>
+            Status<span class="sort-mark">{{ mark('status') }}</span>
           </th>
           <th class="col-seq sortable" @click="sortBy('sequence_num')">
-            序号<span class="sort-mark">{{ mark('sequence_num') }}</span>
+            Seq<span class="sort-mark">{{ mark('sequence_num') }}</span>
           </th>
-          <th class="col-project">项目</th>
-          <th class="col-session">会话</th>
-          <th class="col-time">更新时间</th>
+          <th class="col-project">Project</th>
+          <th class="col-session">Session</th>
+          <th class="col-time">Updated</th>
           <th class="col-actions"></th>
         </tr>
       </thead>
@@ -36,14 +36,14 @@
           <td class="col-wi mono">{{ item.display }}</td>
           <td class="col-name">
             <span class="name-text" :title="item.description || item.name">{{ item.name }}</span>
-            <span v-if="!item.is_atomic" class="decomposed" title="分解节点，不可执行">分解</span>
-            <span v-if="item.is_review_wi" class="review-mark" title="评审 WI">评审</span>
+            <span v-if="!item.is_atomic" class="decomposed" title="Grouped node, not executable">grouped</span>
+            <span v-if="item.is_review_wi" class="review-mark" title="Review WI">review</span>
             <span
               v-if="item.depends_on?.length"
               class="dep-mark"
               :title="depTitle(item)"
             >
-              前置 {{ item.depends_on.length }}
+              {{ item.depends_on.length }} prereq
             </span>
           </td>
           <td class="col-role">{{ roleLabel(item) }}</td>
@@ -51,7 +51,7 @@
             <WbsStatusBadge :status="item.status" :review-result="item.review_result" :attention="item.attention" />
           </td>
           <td class="col-seq mono">
-            <span v-if="item.parallel_peers.length" class="parallel-mark" title="与同序号任务并行">∥</span>
+            <span v-if="item.parallel_peers.length" class="parallel-mark" title="Runs in parallel with the same seq">∥</span>
             {{ item.sequence_num }}
           </td>
           <td class="col-project">{{ item.project_name || '-' }}</td>
@@ -59,7 +59,7 @@
             <button
               v-if="item.sessions.length"
               class="session-link"
-              :title="`跳转到会话 ${item.sessions[0].session_id}`"
+              :title="`Jump to session ${item.sessions[0].session_id}`"
               @click.stop="emit('openSession', item.sessions[0].session_id)"
             >
               {{ item.sessions[0].state }}
@@ -68,22 +68,22 @@
           </td>
           <td class="col-time mono">{{ fmtTime(item.updated_at) }}</td>
           <td class="col-actions">
-            <button class="row-btn" title="详情" @click.stop="emit('select', item.wi_number)">
+            <button class="row-btn" title="Details" @click.stop="emit('select', item.wi_number)">
               <span class="ms ms-description"></span>
             </button>
             <button
               v-if="isTerminal(item)"
               class="row-btn danger text"
-              title="递归删除（含已完成的子任务）"
+              title="Delete recursively (including completed subtasks)"
               :disabled="busy"
               @click.stop="emit('delete', item.wi_number)"
             >
-              删除
+              Delete
             </button>
             <button
               v-else
               class="row-btn danger"
-              title="取消 WI"
+              title="Cancel WI"
               :disabled="busy"
               @click.stop="emit('cancel', item.wi_number)"
             >
@@ -109,7 +109,7 @@ const props = withDefaults(
     busy?: boolean
     emptyText?: string
   }>(),
-  { selected: null, busy: false, emptyText: '没有匹配的 WorkItem' },
+  { selected: null, busy: false, emptyText: 'No matching WorkItem' },
 )
 
 const emit = defineEmits<{
@@ -123,8 +123,8 @@ const emit = defineEmits<{
 function depTitle(item: WbsItem): string {
   const all = (item.depends_on ?? []).map((d) => `WI${String(d).padStart(5, '0')}`)
   const pending = (item.pending_deps ?? []).map((d) => `WI${String(d).padStart(5, '0')}`)
-  const head = `前置工作：${all.join('、')}`
-  return pending.length ? `${head}\n还没完成：${pending.join('、')}` : head
+  const head = `Prerequisites: ${all.join(', ')}`
+  return pending.length ? `${head}\nNot done yet: ${pending.join(', ')}` : head
 }
 
 /** A closed item can no longer be cancelled -- it gets a delete action instead. */

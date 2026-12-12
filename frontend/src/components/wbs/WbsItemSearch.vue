@@ -1,7 +1,7 @@
 <template>
   <div class="wi-search">
     <div class="ws-bar">
-      <select v-model="type" class="select small ws-type" title="搜索字段">
+      <select v-model="type" class="select small ws-type" title="Search field">
         <option v-for="t in TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
       </select>
       <input
@@ -12,9 +12,9 @@
         @focus="open = true"
         @keydown.esc="close"
       />
-      <label class="ws-neg" title="取反：排除匹配的条目">
+      <label class="ws-neg" title="Invert: exclude matching items">
         <input v-model="negate" type="checkbox" />
-        非
+        Not
       </label>
     </div>
     <div v-if="open && results.length" class="ws-results">
@@ -31,7 +31,7 @@
         <WbsStatusBadge :status="item.status" :review-result="item.review_result" :attention="item.attention" />
       </button>
     </div>
-    <div v-else-if="open && query.trim()" class="ws-empty">没有匹配的 WorkItem</div>
+    <div v-else-if="open && query.trim()" class="ws-empty">No matching WorkItem</div>
   </div>
 </template>
 
@@ -54,16 +54,16 @@ const props = withDefaults(
     placeholder?: string
     limit?: number
   }>(),
-  { exclude: () => [], placeholder: '搜索 WI（名称/状态/角色/项目）', limit: 8 },
+  { exclude: () => [], placeholder: 'Search WI (name/status/role/project)', limit: 8 },
 )
 
 const emit = defineEmits<{ (e: 'pick', item: WbsItem): void }>()
 
 const TYPES: { value: FilterType; label: string }[] = [
-  { value: 'name', label: '名称' },
-  { value: 'status', label: '状态' },
-  { value: 'role', label: '角色' },
-  { value: 'project', label: '项目' },
+  { value: 'name', label: 'Name' },
+  { value: 'status', label: 'Status' },
+  { value: 'role', label: 'Role' },
+  { value: 'project', label: 'Project' },
 ]
 
 const type = ref<FilterType>('name')

@@ -71,7 +71,7 @@ CREATE TABLE wi_notes (
 CREATE INDEX idx_note_wi ON wi_notes(wi_number, id);
 
 CREATE TABLE wi_lane_sessions (
-  owner_wi   INTEGER NOT NULL,             -- 0 = 顶层任务列表（无 owner WI）
+  owner_wi   INTEGER NOT NULL,             -- 0 = top-level task list (no owner WI)
   lane       TEXT    NOT NULL,
   role       TEXT    NOT NULL,
   session_id TEXT    NOT NULL,
@@ -306,13 +306,13 @@ def open_database(path: Path | None = None) -> tuple[WbsDatabase, dict[str, Any]
         if restored is not None:
             health = {
                 "status": "recovered",
-                "detail": f"数据库自检失败，已从备份 {restored.name} 恢复",
+                "detail": f"database self-check failed, restored from backup {restored.name}",
                 "at": time.time(),
             }
         else:
             health = {
                 "status": "reset",
-                "detail": f"数据库损坏且无可用备份，已新建空库（旧库在 {corrupt_dir.name if corrupt_dir else '—'}）",
+                "detail": f"database was corrupt with no usable backup; started empty (old file kept in {corrupt_dir.name if corrupt_dir else '—'})",
                 "at": time.time(),
             }
         if db.quick_check() != "ok":  # pragma: no cover - backup also broken

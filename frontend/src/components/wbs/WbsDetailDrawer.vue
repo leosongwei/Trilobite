@@ -1,7 +1,7 @@
 <template>
   <div class="drawer-overlay" @click.self="emit('close')">
     <aside class="drawer" :style="{ width: `${width}px` }">
-      <div class="drawer-grip" title="拖动调整宽度" @pointerdown="startResize"></div>
+      <div class="drawer-grip" title="Drag to resize" @pointerdown="startResize"></div>
       <header class="drawer-head">
         <div class="head-title">
           <span class="head-wi mono">{{ wi?.display }}</span>
@@ -15,18 +15,18 @@
           :attention="wi.attention"
         />
         <div class="head-actions">
-          <button class="hbtn" :disabled="busy || !canEdit" title="编辑名称/描述" @click="startEdit">
+          <button class="hbtn" :disabled="busy || !canEdit" title="Edit name/description" @click="startEdit">
             <span class="ms ms-edit-square"></span>
           </button>
           <button
             class="hbtn danger"
             :disabled="busy || !detail || hasRunning"
-            :title="hasRunning ? '子树里有正在执行的任务，先取消或等它结束' : '递归删除整棵子树（含已完成的）'"
+            :title="hasRunning ? 'The subtree has running tasks; cancel them or wait for them to finish' : 'Recursively delete the whole subtree (including completed items)'"
             @click="removeItem"
           >
-            删除
+            Delete
           </button>
-          <button class="hbtn" title="关闭" @click="emit('close')"><span class="ms ms-close"></span></button>
+          <button class="hbtn" title="Close" @click="emit('close')"><span class="ms ms-close"></span></button>
         </div>
       </header>
 
@@ -36,18 +36,18 @@
         <!-- fields -->
         <section class="block">
           <div class="fields">
-            <div class="field"><label>角色</label><span>{{ detail.role || '-' }}</span></div>
-            <div class="field"><label>序号</label><span class="mono">{{ detail.sequence_num }}</span></div>
-            <div class="field"><label>项目</label><span>{{ detail.project_name || '-' }}</span></div>
-            <div class="field"><label>创建</label><span class="mono">{{ fmtTime(detail.create_time) }}</span></div>
-            <div class="field"><label>开始</label><span class="mono">{{ fmtTime(detail.start_time) }}</span></div>
-            <div class="field"><label>完成</label><span class="mono">{{ fmtTime(detail.complete_time) }}</span></div>
-            <div class="field"><label>尝试次数</label><span class="mono">{{ detail.attempts }}</span></div>
+            <div class="field"><label>Role</label><span>{{ detail.role || '-' }}</span></div>
+            <div class="field"><label>Seq</label><span class="mono">{{ detail.sequence_num }}</span></div>
+            <div class="field"><label>Project</label><span>{{ detail.project_name || '-' }}</span></div>
+            <div class="field"><label>Created</label><span class="mono">{{ fmtTime(detail.create_time) }}</span></div>
+            <div class="field"><label>Started</label><span class="mono">{{ fmtTime(detail.start_time) }}</span></div>
+            <div class="field"><label>Complete</label><span class="mono">{{ fmtTime(detail.complete_time) }}</span></div>
+            <div class="field"><label>Attempts</label><span class="mono">{{ detail.attempts }}</span></div>
             <div class="field">
-              <label>迭代次数</label><span class="mono">{{ detail.iteration }}</span>
+              <label>Iterations</label><span class="mono">{{ detail.iteration }}</span>
             </div>
             <div class="field">
-              <label>来源 WI</label>
+              <label>From WI</label>
               <span>
                 <button v-if="detail.iteration_of" class="link" @click="emit('select', detail.iteration_of!)">
                   {{ formatWi(detail.iteration_of) }}
@@ -55,10 +55,10 @@
                 <span v-else>-</span>
               </span>
             </div>
-            <div class="field"><label>原子</label><span>{{ detail.is_atomic ? '是' : '否' }}</span></div>
+            <div class="field"><label>Atomic</label><span>{{ detail.is_atomic ? 'Yes' : 'No' }}</span></div>
             <div class="field">
-              <label>评审 WI</label>
-              <span>{{ detail.is_review_wi ? `是${detail.review_result ? ` (${detail.review_result})` : ''}` : '否' }}</span>
+              <label>Review WI</label>
+              <span>{{ detail.is_review_wi ? `Yes${detail.review_result ? ` (${detail.review_result})` : ''}` : 'No' }}</span>
             </div>
           </div>
           <div v-if="detail.last_error" class="last-error">{{ detail.last_error }}</div>
@@ -67,33 +67,33 @@
         <!-- description / edit -->
         <section class="block">
           <div class="block-head">
-            <span class="block-title">描述</span>
+            <span class="block-title">Description</span>
             <template v-if="editing">
-              <button class="act primary" :disabled="busy" @click="saveEdit">保存</button>
-              <button class="act" :disabled="busy" @click="editing = false">取消</button>
+              <button class="act primary" :disabled="busy" @click="saveEdit">Save</button>
+              <button class="act" :disabled="busy" @click="editing = false">Cancel</button>
             </template>
-            <span v-else-if="!canEdit" class="block-hint">非 ASN 状态不可编辑</span>
+            <span v-else-if="!canEdit" class="block-hint">Only ASN items are editable</span>
           </div>
           <template v-if="editing">
             <div class="edit-row">
-              <input v-model="form.name" class="edit-input" maxlength="200" placeholder="名称" />
+              <input v-model="form.name" class="edit-input" maxlength="200" placeholder="Name" />
             </div>
-            <textarea v-model="form.description" class="edit-area" maxlength="2000" rows="4" placeholder="描述"></textarea>
+            <textarea v-model="form.description" class="edit-area" maxlength="2000" rows="4" placeholder="Description"></textarea>
             <div v-if="detail.is_atomic" class="edit-row">
-              <input v-model="form.role" class="edit-input small" placeholder="角色" />
-              <input v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="序号" />
+              <input v-model="form.role" class="edit-input small" placeholder="Role" />
+              <input v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="Seq" />
             </div>
           </template>
           <div v-else-if="detail.description" class="description">{{ detail.description }}</div>
-          <div v-else class="block-hint">（无描述）</div>
+          <div v-else class="block-hint">(no description)</div>
         </section>
 
         <!-- prerequisites: a DAG on top of the tree -->
         <section class="block">
           <div class="block-head">
-            <span class="block-title">前置工作</span>
+            <span class="block-title">Prerequisites</span>
             <span v-if="pendingDeps.length" class="block-hint">
-              等 {{ pendingDeps.map((d) => `WI${String(d).padStart(5, '0')}`).join('、') }} 完成
+              Waiting for {{ pendingDeps.map((d) => `WI${String(d).padStart(5, '0')}`).join(', ') }} to complete
             </span>
           </div>
           <WbsDepEditor
@@ -102,22 +102,22 @@
             :items="state.wbs.items"
             :self="detail.wi_number"
             :busy="busy"
-            save-label="保存前置"
+            save-label="Save prerequisites"
             @save="saveDeps"
           />
         </section>
 
         <!-- actions -->
         <section v-if="hasActions" class="block">
-          <div class="block-head"><span class="block-title">动作</span></div>
+          <div class="block-head"><span class="block-title">Actions</span></div>
           <div class="action-row">
             <template v-if="isUserTodo">
               <template v-if="detail.is_review_wi">
-                <button class="act primary" :disabled="busy" @click="approve">通过</button>
-                <button class="act danger" :disabled="busy" @click="reject">驳回</button>
+                <button class="act primary" :disabled="busy" @click="approve">Approve</button>
+                <button class="act danger" :disabled="busy" @click="reject">Reject</button>
               </template>
               <template v-else>
-                <button class="act primary" :disabled="busy" @click="complete">完成</button>
+                <button class="act primary" :disabled="busy" @click="complete">Complete</button>
               </template>
             </template>
             <!-- Soft cancel lives here for every non-terminal item (the header
@@ -128,16 +128,16 @@
               :disabled="busy"
               @click="cancelItem"
             >
-              取消
+              Cancel
             </button>
-            <button v-if="detail.attention" class="act" :disabled="busy" @click="retry">重试</button>
+            <button v-if="detail.attention" class="act" :disabled="busy" @click="retry">Retry</button>
             <button
               v-if="detail.status === 'WRK' || detail.status === 'ASN'"
               class="act"
               :disabled="busy"
               @click="forceComplete"
             >
-              强制完成
+              Force complete
             </button>
             <button
               v-if="detail.status !== 'CAN' && detail.status !== 'CLS'"
@@ -145,7 +145,7 @@
               :disabled="busy"
               @click="forceCancel"
             >
-              强制取消
+              Force cancel
             </button>
           </div>
         </section>
@@ -156,9 +156,9 @@
             v-model="newChildren"
             :existing="detail.children ?? []"
             :busy="busy"
-            :title="`子任务 ${(detail.children ?? []).length + newChildren.length} 项`"
-            save-label="保存"
-            detailed-label="添加子任务（详细）"
+            :title="`Subtasks ${(detail.children ?? []).length + newChildren.length}`"
+            save-label="Save"
+            detailed-label="Add subtask (detailed)"
             @select="emit('select', $event)"
             @open-session="emit('openSession', $event)"
             @move="startMove"
@@ -166,15 +166,15 @@
             @add-detailed="emit('addDetailed', detail.wi_number)"
           />
           <div v-if="moving" class="move-bar">
-            <span>把 <span class="mono">{{ formatWi(moving) }}</span> 移动到</span>
+            <span>Move <span class="mono">{{ formatWi(moving) }}</span> to</span>
             <select v-model.number="moveTarget" class="move-select">
-              <option :value="0" disabled>选择目标父 WI</option>
+              <option :value="0" disabled>Select target parent WI</option>
               <option v-for="t in moveTargets" :key="t.wi_number" :value="t.wi_number">
                 {{ t.display }} {{ t.name }}
               </option>
             </select>
-            <button class="act primary" :disabled="busy || !moveTarget" @click="confirmMove">确认</button>
-            <button class="act" @click="moving = null">取消</button>
+            <button class="act primary" :disabled="busy || !moveTarget" @click="confirmMove">Confirm</button>
+            <button class="act" @click="moving = null">Cancel</button>
           </div>
         </section>
 
@@ -182,10 +182,10 @@
         <section class="block">
           <div class="block-head">
             <span class="block-title">Notes</span>
-            <span class="block-hint">{{ sortedNotes.length }} 条</span>
+            <span class="block-hint">{{ sortedNotes.length }} notes</span>
           </div>
           <div class="notes">
-            <div v-if="!sortedNotes.length" class="block-hint">还没有记录</div>
+            <div v-if="!sortedNotes.length" class="block-hint">No notes yet</div>
             <div v-for="note in sortedNotes" :key="note.id" class="note">
               <div class="note-meta">
                 <span class="note-author" :class="{ user: note.author === 'user' }">
@@ -203,15 +203,15 @@
               class="edit-area"
               rows="2"
               maxlength="2000"
-              placeholder="追加评论（不改变 WI 状态，供角色会话读取）"
+              placeholder="Add a comment (does not change WI status; role sessions read it)"
             ></textarea>
-            <button class="act primary" :disabled="busy || !comment.trim()" @click="addComment">评论</button>
+            <button class="act primary" :disabled="busy || !comment.trim()" @click="addComment">Comment</button>
           </div>
         </section>
 
         <!-- lineage -->
         <section v-if="detail.iteration > 0 && (detail.lineage ?? []).length" class="block">
-          <div class="block-head"><span class="block-title">迭代历史</span></div>
+          <div class="block-head"><span class="block-title">Iteration history</span></div>
           <div class="lineage">
             <template v-for="(node, i) in lineageNodes" :key="node.wi_number">
               <span v-if="i > 0" class="lineage-arrow">→</span>
@@ -271,7 +271,7 @@ const moving = ref<number | null>(null)
 const WIDTH_KEY = 'trilobite.wbs.drawer-width'
 const MIN_WIDTH = 460
 const width = ref(loadWidth())
-/** Children being typed into the table; they become WIs on 追加. */
+/** Children being typed into the table; they become WIs on Add. */
 const newChildren = ref<ChildRow[]>([])
 const moveTarget = ref(0)
 
@@ -395,7 +395,7 @@ async function saveEdit() {
   const d = detail.value
   if (!d) return
   if (!form.name.trim()) {
-    error.value = '名称不能为空'
+    error.value = 'Name cannot be empty'
     return
   }
   const body: WbsUpdateBody = { name: form.name.trim(), description: form.description }
@@ -415,15 +415,15 @@ async function complete() {
 async function cancelItem() {
   const d = detail.value
   if (!d) return
-  if (!confirm(`取消 ${d.display}「${d.name}」？其未完成的子任务会一起取消。`)) return
+  if (!confirm(`Cancel ${d.display} "${d.name}"? Its unfinished subtasks are cancelled too.`)) return
   await run(() => cancelWbsItem(d.wi_number))
 }
 
 async function forceComplete() {
   const d = detail.value
   if (!d) return
-  if (!confirm(`强制完成 ${d.display}？正在执行的会话不会被中断。`)) return
-  const notes = prompt('备注（可空）')
+  if (!confirm(`Force complete ${d.display}? A running session is not interrupted.`)) return
+  const notes = prompt('Notes (optional)')
   if (notes === null) return
   await run(() => closeWbsItem(d.wi_number, notes || undefined))
 }
@@ -431,8 +431,8 @@ async function forceComplete() {
 async function forceCancel() {
   const d = detail.value
   if (!d) return
-  if (!confirm(`强制取消 ${d.display} 及其未完成子任务？`)) return
-  const notes = prompt('备注（可空）')
+  if (!confirm(`Force cancel ${d.display} and its unfinished subtasks?`)) return
+  const notes = prompt('Notes (optional)')
   if (notes === null) return
   await run(() => cancelWbsItem(d.wi_number, notes || undefined))
 }
@@ -440,7 +440,7 @@ async function forceCancel() {
 async function approve() {
   const d = detail.value
   if (!d) return
-  const notes = prompt('通过备注（可空）')
+  const notes = prompt('Approval notes (optional)')
   if (notes === null) return
   await run(() => reviewWbsItem(d.wi_number, true, notes || undefined))
 }
@@ -448,10 +448,10 @@ async function approve() {
 async function reject() {
   const d = detail.value
   if (!d) return
-  const notes = prompt('驳回原因（必填）：将复制上一评审之后的任务段作为下一轮迭代')
+  const notes = prompt('Reason for rejection (required): tasks after the previous review are copied as the next iteration')
   if (notes === null) return
   if (!notes.trim()) {
-    error.value = '驳回必须填写原因'
+    error.value = 'A rejection needs a reason'
     return
   }
   await run(() => reviewWbsItem(d.wi_number, false, notes.trim()))
@@ -480,10 +480,10 @@ async function removeItem() {
   const d = detail.value
   if (!d) return
   const count = countSubtree(d)
-  const scope = count > 1 ? `及其 ${count - 1} 个子任务` : ''
+  const scope = count > 1 ? ` and its ${count - 1} subtasks` : ''
   if (
     !confirm(
-      `递归删除 ${d.display}「${d.name}」${scope}？\n已完成的任务也会一起删除，工作项的历史随之消失。`,
+      `Recursively delete ${d.display} "${d.name}"${scope}?\nCompleted tasks are deleted too, along with the item history.`,
     )
   )
     return

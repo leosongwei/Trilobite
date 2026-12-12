@@ -299,16 +299,16 @@ Current Task:
 {notes}
 
 Closing:
-  完成后调用 wbs {{cmd:"complete", args:{{wi:{wi_raw}, notes:"…"}}}}；
-  若这是评审 WI，改用 wbs {{cmd:"review", args:{{wi:{wi_raw}, passed:true|false, notes:"…"}}}}。
+  When the work is done call wbs {{cmd:"complete", args:{{wi:{wi_raw}, notes:"…"}}}};
+  if this is a review WI use wbs {{cmd:"review", args:{{wi:{wi_raw}, passed:true|false, notes:"…"}}}} instead.
 </WI_scheduler>"""
 
 #: Sent when a run ends without closing its WI.
 WBS_NUDGE_PROMPT = """<WI_scheduler nudges="{n}">
 {wi_display} ({wi_name}) is still open, but your run ended.
 Close it now:
-  普通任务: wbs {{cmd:"complete", args:{{wi:{wi_raw}, notes:"…"}}}}
-  评审任务: wbs {{cmd:"review", args:{{wi:{wi_raw}, passed:true|false, notes:"…"}}}}
+  normal task: wbs {{cmd:"complete", args:{{wi:{wi_raw}, notes:"…"}}}}
+  review task: wbs {{cmd:"review", args:{{wi:{wi_raw}, passed:true|false, notes:"…"}}}}
 If you cannot finish the work, say what is blocking it in the notes and still
 close the WI according to what happened.
 </WI_scheduler>"""

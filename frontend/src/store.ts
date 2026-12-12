@@ -85,7 +85,7 @@ const state = reactive<State>({
   wbs: {
     version: -1,
     // Matches the backend default (scheduler_enabled=1) so the toggle does not
-    // flash "暂停" before the first /state response lands.
+    // flash "paused" before the first /state response lands.
     enabled: true,
     dbHealth: null,
     items: [],

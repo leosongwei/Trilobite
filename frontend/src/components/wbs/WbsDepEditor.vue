@@ -5,26 +5,26 @@
         <span class="dep-wi mono">{{ label(dep) }}</span>
         <span class="dep-name">{{ itemName(dep) }}</span>
         <WbsStatusBadge v-if="find(dep)" :status="find(dep)!.status" :review-result="find(dep)!.review_result" :attention="find(dep)!.attention" />
-        <span v-else class="dep-gone">已删除</span>
-        <button v-if="!readonly" class="dep-x" title="移除这个前置" @click="drop(dep)">
+        <span v-else class="dep-gone">deleted</span>
+        <button v-if="!readonly" class="dep-x" title="Remove this prerequisite" @click="drop(dep)">
           <span class="ms ms-close"></span>
         </button>
       </span>
     </div>
-    <div v-else class="dep-empty">没有前置工作：轮到它就开跑。</div>
+    <div v-else class="dep-empty">No prerequisites: it starts when its turn comes.</div>
 
     <WbsItemSearch
       v-if="!readonly"
       :items="available"
       :exclude="excluded"
-      placeholder="搜索 WI 加为前置"
+      placeholder="Search WI to add as prerequisite"
       @pick="add"
     />
 
     <div v-if="saveLabel && dirty" class="dep-foot">
-      <span class="dep-dirty">前置工作有改动</span>
+      <span class="dep-dirty">Prerequisites modified</span>
       <span class="dep-gap"></span>
-      <button class="dep-btn" :disabled="busy" @click="reset">撤销修改</button>
+      <button class="dep-btn" :disabled="busy" @click="reset">Discard</button>
       <button class="dep-btn primary" :disabled="busy || !!error" @click="save">{{ saveLabel }}</button>
     </div>
     <div v-if="error" class="dep-error">{{ error }}</div>
@@ -40,7 +40,7 @@ import WbsStatusBadge from './WbsStatusBadge.vue'
 /**
  * Prerequisite editor (``depends_on``). Used by the create dialog (plain
  * v-model, written with the rest of the WI) and by the detail drawer, where
- * changes stay local until the caller's 保存 is clicked.
+ * changes stay local until the caller's Save is clicked.
  */
 const props = withDefaults(
   defineProps<{
@@ -51,7 +51,7 @@ const props = withDefaults(
     self?: number | null
     readonly?: boolean
     busy?: boolean
-    /** When set, a 保存 button appears and edits are staged. */
+    /** When set, a Save button appears and edits are staged. */
     saveLabel?: string
   }>(),
   { self: null, readonly: false, busy: false, saveLabel: '' },
@@ -95,12 +95,12 @@ function label(wi: number): string {
 }
 
 function itemName(wi: number): string {
-  return find(wi)?.name ?? '(不存在)'
+  return find(wi)?.name ?? '(missing)'
 }
 
 function chipTitle(wi: number): string {
   const item = find(wi)
-  return item ? `${label(wi)} ${item.name} [${item.status}]` : `${label(wi)} 不存在`
+  return item ? `${label(wi)} ${item.name} [${item.status}]` : `${label(wi)} missing`
 }
 
 function commit(next: number[]) {

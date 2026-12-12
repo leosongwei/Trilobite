@@ -21,35 +21,35 @@
         ></span>
         <span class="tree-wi mono">{{ row.item.display }}</span>
         <span class="tree-name" :title="row.item.description || row.item.name">
-          <span v-if="row.item.iteration > 0" class="iter-mark" title="迭代复制出来的任务">↳</span>
+          <span v-if="row.item.iteration > 0" class="iter-mark" title="Task copied by iteration">↳</span>
           {{ row.item.name }}
         </span>
         <span v-if="row.item.role" class="tree-role" :title="`role ${row.item.role}`">
           {{ row.item.role }}
         </span>
-        <span v-else class="tree-role muted">分解</span>
+        <span v-else class="tree-role muted">grouped</span>
         <WbsStatusBadge :status="row.item.status" :review-result="row.item.review_result" :attention="row.item.attention" />
         <span v-if="row.item.depends_on?.length" class="tree-dep" :title="depTitle(row.item)">
-          前置 {{ row.item.depends_on.length }}
+          {{ row.item.depends_on.length }} prereq
         </span>
         <span class="tree-seq mono">{{ row.item.sequence_num }}</span>
         <span class="tree-actions">
-          <button class="row-btn" title="详情" @click.stop="emit('select', row.item.wi_number)">
+          <button class="row-btn" title="Details" @click.stop="emit('select', row.item.wi_number)">
             <span class="ms ms-description"></span>
           </button>
           <button
             v-if="isTerminal(row.item)"
             class="row-btn danger text"
-            title="递归删除（含已完成的子任务）"
+            title="Delete recursively (including completed subtasks)"
             :disabled="busy"
             @click.stop="emit('delete', row.item.wi_number)"
           >
-            删除
+            Delete
           </button>
           <button
             v-else
             class="row-btn danger"
-            title="取消 WI"
+            title="Cancel WI"
             :disabled="busy"
             @click.stop="emit('cancel', row.item.wi_number)"
           >
@@ -74,7 +74,7 @@ const props = withDefaults(
     busy?: boolean
     emptyText?: string
   }>(),
-  { selected: null, busy: false, emptyText: '没有匹配的 WorkItem' },
+  { selected: null, busy: false, emptyText: 'No matching WorkItem' },
 )
 
 const emit = defineEmits<{
@@ -87,8 +87,8 @@ const emit = defineEmits<{
 function depTitle(item: WbsItem): string {
   const all = (item.depends_on ?? []).map((d) => `WI${String(d).padStart(5, '0')}`)
   const pending = (item.pending_deps ?? []).map((d) => `WI${String(d).padStart(5, '0')}`)
-  const head = `前置工作：${all.join('、')}`
-  return pending.length ? `${head}\n还没完成：${pending.join('、')}` : head
+  const head = `Prerequisites: ${all.join(', ')}`
+  return pending.length ? `${head}\nNot done yet: ${pending.join(', ')}` : head
 }
 
 /** A closed item can no longer be cancelled -- it gets a delete action instead. */

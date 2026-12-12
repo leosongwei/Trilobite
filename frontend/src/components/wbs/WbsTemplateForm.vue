@@ -1,11 +1,11 @@
 <template>
   <div class="tpl-form">
-    <div v-if="!template" class="tpl-empty">选择左侧模板</div>
+    <div v-if="!template" class="tpl-empty">Select a template on the left</div>
     <template v-else>
       <div class="tpl-head">
         <span class="tpl-name">{{ template.name }}</span>
         <span class="tpl-id mono">{{ template.id }}</span>
-        <span v-if="template.node_count" class="tpl-count">{{ template.node_count }} 个节点</span>
+        <span v-if="template.node_count" class="tpl-count">{{ template.node_count }} nodes</span>
       </div>
       <p v-if="template.description" class="tpl-desc">{{ template.description }}</p>
 
@@ -27,13 +27,13 @@
           <span v-if="param.description" class="param-help">{{ param.description }}</span>
         </label>
       </div>
-      <div v-else class="tpl-hint">该模板没有参数</div>
+      <div v-else class="tpl-hint">This template has no params</div>
 
       <div class="tpl-actions">
         <button class="act primary" :disabled="readonly || busy || !!missing" @click="apply">
-          创建
+          Create
         </button>
-        <span v-if="missing" class="tpl-hint warn">缺少必填参数：{{ missing.join(', ') }}</span>
+        <span v-if="missing" class="tpl-hint warn">Missing required params: {{ missing.join(', ') }}</span>
       </div>
 
       <div v-if="error" class="tpl-error banner">{{ error }}</div>

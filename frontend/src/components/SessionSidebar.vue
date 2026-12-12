@@ -22,7 +22,7 @@
         <button
           class="secondary"
           :class="{ active: state.view === 'wbs' }"
-          title="Work Items（WBS 任务树）"
+          title="Work Items (WBS task tree)"
           @click="openWbs"
         >
           WorkItems

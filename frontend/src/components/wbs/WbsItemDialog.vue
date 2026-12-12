@@ -2,15 +2,15 @@
   <div v-if="open" class="dlg-overlay" @click.self="close">
     <div class="dlg">
       <header class="dlg-head">
-        <span class="dlg-title">新建 WorkItem</span>
-        <button class="dlg-close" title="关闭" @click="close"><span class="ms ms-close"></span></button>
+        <span class="dlg-title">New WorkItem</span>
+        <button class="dlg-close" title="Close" @click="close"><span class="ms ms-close"></span></button>
       </header>
 
       <nav class="dlg-tabs">
-        <button :class="{ active: tab === 'blank' }" @click="switchTab('blank')">空白</button>
-        <button :class="{ active: tab === 'batch' }" @click="switchTab('batch')">批量</button>
+        <button :class="{ active: tab === 'blank' }" @click="switchTab('blank')">Blank</button>
+        <button :class="{ active: tab === 'batch' }" @click="switchTab('batch')">Batch</button>
         <button :class="{ active: tab === 'template' }" @click="switchTab('template')">
-          从模板<span v-if="invalidTemplates" class="tab-dot" title="存在无效模板"></span>
+          From template<span v-if="invalidTemplates" class="tab-dot" title="Some templates are invalid"></span>
         </button>
       </nav>
 
@@ -18,36 +18,36 @@
         <!-- shared: parent / project / insertion point -->
         <div class="shared">
           <div class="form-row">
-            <label class="field-label">父 WI</label>
+            <label class="field-label">Parent WI</label>
             <input
               v-model="parentInput"
               class="input small"
-              placeholder="留空 = 顶层"
+              placeholder="leave empty = top level"
             />
             <span v-if="parentItem" class="field-hint">{{ parentItem.display }} {{ parentItem.name }}</span>
-            <span v-else-if="parentInput.trim()" class="field-hint warn">找不到该 WI</span>
+            <span v-else-if="parentInput.trim()" class="field-hint warn">WI not found</span>
           </div>
 
           <div class="form-row">
-            <label class="field-label">项目</label>
+            <label class="field-label">Project</label>
             <select v-if="!parentItem" v-model="projectId" class="select">
-              <option :value="null">无项目</option>
+              <option :value="null">No project</option>
               <option v-for="p in projects" :key="p.id" :value="p.id">
-                {{ p.name }}{{ p.exists ? '' : '（目录不存在）' }}
+                {{ p.name }}{{ p.exists ? '' : ' (directory missing)' }}
               </option>
             </select>
-            <span v-else class="field-hint">继承父：{{ parentItem.project_name || '无项目' }}</span>
+            <span v-else class="field-hint">Inherited from parent: {{ parentItem.project_name || 'No project' }}</span>
           </div>
 
           <div class="form-row">
-            <label class="field-label">插入位置</label>
+            <label class="field-label">Insert at</label>
             <select v-model="place" class="select">
-              <option value="end">末尾</option>
-              <option value="before">在…之前</option>
-              <option value="after">在…之后</option>
+              <option value="end">End</option>
+              <option value="before">Before</option>
+              <option value="after">After</option>
             </select>
             <template v-if="place !== 'end'">
-              <input v-model="anchorInput" class="input small" placeholder="兄弟 WI 号" />
+              <input v-model="anchorInput" class="input small" placeholder="Sibling WI number" />
               <span v-if="anchorError" class="field-hint warn">{{ anchorError }}</span>
             </template>
           </div>
@@ -59,41 +59,41 @@
         <!-- blank -->
         <template v-if="tab === 'blank'">
           <div class="form-row">
-            <label class="field-label required">名称</label>
-            <input v-model="name" class="input" maxlength="200" placeholder="任务名称" />
+            <label class="field-label required">Name</label>
+            <input v-model="name" class="input" maxlength="200" placeholder="Task name" />
             <span class="counter">{{ name.length }}/200</span>
           </div>
           <div class="form-row">
-            <label class="field-label">描述</label>
+            <label class="field-label">Description</label>
             <textarea v-model="description" class="textarea" maxlength="2000" rows="3"></textarea>
             <span class="counter">{{ description.length }}/2000</span>
           </div>
           <div class="form-row">
-            <label class="field-label">角色</label>
-            <input v-model="role" class="input small" placeholder="留空 = user（你来做）" />
+            <label class="field-label">Role</label>
+            <input v-model="role" class="input small" placeholder="leave empty = user (you do it)" />
             <div class="quick-roles">
               <button v-for="r in ROLE_PRESETS" :key="r" class="chip-btn" @click="role = r">{{ r }}</button>
             </div>
           </div>
           <div class="form-row">
-            <label class="field-label">序号</label>
+            <label class="field-label">Seq</label>
             <input v-model="seqInput" class="input small" :placeholder="suggestedSeq === null ? '' : String(suggestedSeq)" />
           </div>
           <div class="form-row">
-            <label class="field-label">评审 WI</label>
+            <label class="field-label">Review WI</label>
             <input v-model="isReview" type="checkbox" :disabled="hasChildRows" />
             <span class="field-hint">
               {{
                 hasChildRows
-                  ? '有子 WI 时该 WI 是分解节点，不能当任务执行'
-                  : '人工闸口：通过 / 驳回由你点'
+                  ? 'With sub-WIs this WI is a breakdown node and cannot run as a task'
+                  : 'Human gate: you approve or reject it'
               }}
             </span>
           </div>
 
           <!-- prerequisites: only existing WIs can be picked here -->
           <div class="form-row">
-            <label class="field-label">前置工作</label>
+            <label class="field-label">Prerequisites</label>
             <WbsDepEditor
               v-model="dependsOn"
               :items="state.wbs.items"
@@ -109,23 +109,23 @@
         <!-- batch -->
         <template v-else-if="tab === 'batch'">
           <div class="batch-hint">
-            每行 <code>名称 | 角色 | 序号 | review</code>，后三列可省略；序号留空按父下最大序号 +100 递增，写相同序号即让这几项同时开始。
+            One item per line: <code>Name | Role | Seq | review</code>. The last three columns are optional. An empty seq continues from the largest seq under the parent, +100; giving several items the same seq starts them together.
           </div>
           <textarea
             v-model="batchText"
             class="textarea batch-input"
             rows="7"
-            placeholder="拆解需求 | builder | 100&#10;写实现 | builder | 200&#10;代码评审 | reviewer | 300"
+            placeholder="Break down requirements | builder | 100&#10;Write implementation | builder | 200&#10;Code review | reviewer | 300"
           ></textarea>
           <div v-if="batchRows.length" class="batch-preview">
             <div class="batch-preview-head">
-              解析结果（{{ batchRows.length }} 行，{{ batchErrors }} 处有问题）
+              Parsed {{ batchRows.length }} rows, {{ batchErrors }} with problems
             </div>
             <div v-for="(row, i) in batchRows" :key="i" class="batch-row" :class="{ bad: row.error }">
-              <span class="b-name">{{ row.name || '（空名称）' }}</span>
+              <span class="b-name">{{ row.name || '(empty name)' }}</span>
               <span class="b-role">{{ row.role || '-' }}</span>
-              <span class="b-seq mono">{{ row.seq ?? `自动 ${autoSeq(i)}` }}</span>
-              <span v-if="row.review" class="b-review">评审</span>
+              <span class="b-seq mono">{{ row.seq ?? `auto ${autoSeq(i)}` }}</span>
+              <span v-if="row.review" class="b-review">review</span>
               <span v-if="row.error" class="b-error">{{ row.error }}</span>
             </div>
           </div>
@@ -135,7 +135,7 @@
         <template v-else>
           <div class="tpl-layout">
             <div class="tpl-list">
-              <div v-if="!templates.length" class="field-hint">没有可用模板（~/.config/trilobite/wi_template/）</div>
+              <div v-if="!templates.length" class="field-hint">No templates available (~/.config/trilobite/wi_template/)</div>
               <button
                 v-for="tpl in templates"
                 :key="tpl.id"
@@ -145,14 +145,14 @@
               >
                 <span class="tpl-item-name">{{ tpl.name }}</span>
                 <span class="tpl-item-id mono">{{ tpl.id }}</span>
-                <span v-if="tpl.errors.length" class="tpl-item-bad">无效</span>
+                <span v-if="tpl.errors.length" class="tpl-item-bad">invalid</span>
               </button>
             </div>
             <div class="tpl-right">
               <div v-if="selectedTemplate?.errors.length" class="tpl-fix">
                 <div v-for="(err, i) in selectedTemplate.errors" :key="i" class="tpl-fix-line">{{ err }}</div>
                 <div class="tpl-fix-hint">
-                  修改 <code>~/.config/trilobite/wi_template/{{ selectedTemplate.id }}.yaml</code>，保存后自动重载
+                  Edit <code>~/.config/trilobite/wi_template/{{ selectedTemplate.id }}.yaml</code>; it reloads automatically after saving
                 </div>
               </div>
               <WbsTemplateForm
@@ -171,12 +171,12 @@
       </div>
 
       <footer class="dlg-foot">
-        <span v-if="tab === 'template'" class="foot-hint">模板 Tab 用右侧按钮创建</span>
+        <span v-if="tab === 'template'" class="foot-hint">Create from the template tab with the button on the right</span>
         <span class="foot-spacer"></span>
         <button v-if="tab !== 'template'" class="btn primary" :disabled="busy" @click="submit">
-          创建
+          Create
         </button>
-        <button class="btn" @click="close">取消</button>
+        <button class="btn" @click="close">Cancel</button>
       </footer>
     </div>
   </div>
@@ -321,8 +321,8 @@ const parentItem = computed(() =>
 const anchorError = computed(() => {
   if (place.value === 'end' || !anchorInput.value.trim()) return ''
   const anchor = anchorNum.value
-  if (anchor === null) return 'WI 号格式不对'
-  if (!state.wbs.items.some((i) => i.wi_number === anchor)) return '找不到该 WI'
+  if (anchor === null) return 'Malformed WI number'
+  if (!state.wbs.items.some((i) => i.wi_number === anchor)) return 'WI not found'
   return ''
 })
 
@@ -353,27 +353,30 @@ function autoSeq(index: number): number | null {
 const conflictHint = computed<{ level: 'error' | 'info'; text: string } | null>(() => {
   const parent = parentItem.value
   if (parentInput.value.trim() && !parent) {
-    return { level: 'error', text: '父 WI 不存在' }
+    return { level: 'error', text: 'Parent WI does not exist' }
   }
   if (!parent) return null
   const hasChildren = state.wbs.items.some((i) => i.parent_wi === parent.wi_number)
   if (parent.status === 'CAN') {
-    return { level: 'error', text: '已取消的 WI 不接受追加' }
+    return { level: 'error', text: 'A cancelled WI cannot take new items' }
   }
   if (!hasChildren && parent.status === 'WRK') {
-    return { level: 'error', text: '正在执行，改成分解节点会让归属说不清' }
+    return {
+      level: 'error',
+      text: 'It is running; making it a breakdown node would blur who owns the work',
+    }
   }
   if (!hasChildren && parent.status === 'CLS') {
-    return { level: 'error', text: '终态不可改造' }
+    return { level: 'error', text: 'A terminal WI cannot be restructured' }
   }
   if (!hasChildren && parent.status === 'ASN') {
     return {
       level: 'info',
-      text: '添加后该 WI 变为非原子，角色与评审标记将被清除',
+      text: 'Adding items makes this WI non-atomic; its role and review flag are cleared',
     }
   }
   if (hasChildren && parent.status === 'CLS') {
-    return { level: 'info', text: '追加后该父将重新打开（状态回到 ASN）' }
+    return { level: 'info', text: 'After adding, the parent reopens (status back to ASN)' }
   }
   return null
 })
@@ -388,14 +391,14 @@ const batchRows = computed<BatchRow[]>(() => {
       name: parts[0] ?? '',
       role: parts[1] ?? '',
       seq: null,
-      review: /^(1|true|y|yes|review|是)$/i.test(parts[3] ?? ''),
+      review: /^(1|true|y|yes|review)$/i.test(parts[3] ?? ''),
       error: '',
     }
-    if (!row.name) row.error = '缺少名称'
+    if (!row.name) row.error = 'Missing name'
     const rawSeq = parts[2] ?? ''
     if (rawSeq) {
       const n = Number(rawSeq)
-      if (!Number.isInteger(n) || n <= 0) row.error = '序号必须是正整数'
+      if (!Number.isInteger(n) || n <= 0) row.error = 'Seq must be a positive integer'
       else row.seq = n
     }
     rows.push(row)
@@ -411,10 +414,10 @@ const plannedSeqHint = computed(() => {
     const rows = batchRows.value.filter((r) => !r.error)
     if (!rows.length) return ''
     const seqs = rows.map((r, i) => r.seq ?? autoSeq(i)).filter((s): s is number => s !== null)
-    return seqs.length ? `本次将使用的序号：${seqs.join(', ')}` : ''
+    return seqs.length ? `Sequences to be used: ${seqs.join(', ')}` : ''
   }
   const seq = seqInput.value.trim() ? Number(seqInput.value) : suggestedSeq.value
-  return seq ? `本次将使用的序号：${seq}` : ''
+  return seq ? `Sequences to be used: ${seq}` : ''
 })
 
 // Items payload shared by the blank and batch tabs.
@@ -457,14 +460,14 @@ function itemPayload(): Record<string, unknown>[] {
 
 function validate(): string {
   if (tab.value === 'batch') {
-    if (!batchRows.value.length) return '没有可创建的行'
+    if (!batchRows.value.length) return 'No rows to create'
     const bad = batchRows.value.find((r) => r.error)
-    if (bad) return `第 ${batchRows.value.indexOf(bad) + 1} 行：${bad.error}`
+    if (bad) return `Line ${batchRows.value.indexOf(bad) + 1}: ${bad.error}`
     return ''
   }
-  if (!name.value.trim()) return '名称不能为空'
-  if (name.value.length > 200) return '名称不能超过 200 字'
-  if (description.value.length > 2000) return '描述不能超过 2000 字'
+  if (!name.value.trim()) return 'Name is required'
+  if (name.value.length > 200) return 'Name must be 200 characters or fewer'
+  if (description.value.length > 2000) return 'Description must be 2000 characters or fewer'
   return ''
 }
 

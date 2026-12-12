@@ -469,7 +469,7 @@ async def delete_session(name: str):
             if current is not None and current["status"] not in ("CLS", "CAN"):
                 raise HTTPException(
                     409,
-                    "该会话是 WBS 自动会话且其工作项尚未结束；请先在 WorkItems 视图里完成或取消它",
+                    "this is a WBS role session and its work item is still open; finish or cancel it in the WorkItems view first",
                 )
             wbs_store.drop_lane_session(lane_row["owner_wi"], lane_row["lane"])
 
@@ -922,7 +922,7 @@ async def interrupt_session(name: str):
                 wbs_store.set_lane_session_state(
                     lane_row["owner_wi"], lane_row["lane"], "stopped"
                 )
-                wbs_store.set_attention(lane_row["current_wi"], "interrupted", "用户中断")
+                wbs_store.set_attention(lane_row["current_wi"], "interrupted", "interrupted by user")
         return {"status": "ok"}
     if timer_service is not None and timer_service.is_sleeping(name):
         await timer_service.abort(name)

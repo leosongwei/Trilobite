@@ -4,17 +4,17 @@ export type FilterType = 'name' | 'status' | 'role' | 'project'
 export interface Filter {
   type: FilterType
   value: string
-  /** Keep the items that do *not* match (「状态 ≠ CLS」 = 未完成的). */
+  /** Keep the items that do *not* match ("status ≠ CLS" = not done yet). */
   negate: boolean
 }
 
 export const STATUSES = ['ASN', 'WRK', 'CLS', 'CAN'] as const
 
 export const FILTER_LABELS: Record<FilterType, string> = {
-  name: '名称包含',
-  status: '状态',
-  role: '角色',
-  project: '项目',
+  name: 'name contains',
+  status: 'status',
+  role: 'role',
+  project: 'project',
 }
 
 /** Does `item` satisfy every condition? Multiple conditions are ANDed. */
@@ -48,10 +48,10 @@ export function matchesFilters(
   return true
 }
 
-/** Chip text: `状态 ≠ CLS`, `名称不含 abc`, … */
+/** Chip text: `status ≠ CLS`, `name does not contain abc`, … */
 export function filterLabel(f: Filter, projectName?: (id: string) => string | undefined): string {
   let value = f.value
   if (f.type === 'project') value = projectName?.(f.value) ?? f.value
   if (!f.negate) return `${FILTER_LABELS[f.type]} ${value}`
-  return f.type === 'name' ? `名称不含 ${value}` : `${FILTER_LABELS[f.type]} ≠ ${value}`
+  return f.type === 'name' ? `name does not contain ${value}` : `${FILTER_LABELS[f.type]} ≠ ${value}`
 }

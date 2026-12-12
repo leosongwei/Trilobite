@@ -1,18 +1,18 @@
 <template>
   <div class="todo-panel">
     <div class="todo-head">
-      <span class="todo-title">待办</span>
-      <span v-if="schedulerEnabled === false" class="todo-paused">调度已暂停</span>
+      <span class="todo-title">Todo</span>
+      <span v-if="schedulerEnabled === false" class="todo-paused">Scheduler paused</span>
     </div>
     <div class="todo-body">
       <section class="todo-section">
         <button class="section-head" @click="toggle('need_you')">
           <span class="ms ms-expand section-arrow" :class="{ open: !collapsed.need_you }"></span>
-          <span class="section-title">需要你处理</span>
+          <span class="section-title">Needs you</span>
           <span class="section-count" :class="{ hot: needYou.length > 0 }">{{ needYou.length }}</span>
         </button>
         <div v-if="!collapsed.need_you" class="section-body">
-          <div v-if="!needYou.length" class="todo-hint">没有待处理项</div>
+          <div v-if="!needYou.length" class="todo-hint">Nothing needs you</div>
           <div v-for="item in needYou" :key="item.wi_number" class="todo-item">
             <div class="item-line" @click="emit('select', item.wi_number)">
               <span class="item-wi mono">{{ item.display }}</span>
@@ -22,22 +22,22 @@
             <div class="item-meta">
               <span v-if="item.role" class="item-role">{{ item.role }}</span>
               <span v-if="item.attention" class="item-attention">{{ item.reason }}</span>
-              <span v-if="item.is_review_wi" class="item-flag">评审</span>
+              <span v-if="item.is_review_wi" class="item-flag">review</span>
             </div>
             <div class="item-actions">
               <template v-if="item.attention">
-                <button class="act primary" :disabled="busy" @click="emit('retry', item.wi_number)">重试</button>
-                <button class="act danger" :disabled="busy" @click="emit('cancel', item.wi_number)">取消</button>
+                <button class="act primary" :disabled="busy" @click="emit('retry', item.wi_number)">Retry</button>
+                <button class="act danger" :disabled="busy" @click="emit('cancel', item.wi_number)">Cancel</button>
               </template>
               <template v-else-if="item.is_review_wi">
-                <button class="act primary" :disabled="busy" @click="emit('approve', item.wi_number)">通过</button>
-                <button class="act danger" :disabled="busy" @click="emit('reject', item.wi_number)">驳回</button>
+                <button class="act primary" :disabled="busy" @click="emit('approve', item.wi_number)">Approve</button>
+                <button class="act danger" :disabled="busy" @click="emit('reject', item.wi_number)">Reject</button>
               </template>
               <template v-else>
-                <button class="act primary" :disabled="busy" @click="emit('complete', item.wi_number)">完成</button>
-                <button class="act" :disabled="busy" @click="emit('cancel', item.wi_number)">取消</button>
+                <button class="act primary" :disabled="busy" @click="emit('complete', item.wi_number)">Complete</button>
+                <button class="act" :disabled="busy" @click="emit('cancel', item.wi_number)">Cancel</button>
               </template>
-              <button class="act ghost" @click="emit('select', item.wi_number)">详情</button>
+              <button class="act ghost" @click="emit('select', item.wi_number)">Details</button>
             </div>
           </div>
         </div>
@@ -46,11 +46,11 @@
       <section class="todo-section">
         <button class="section-head" @click="toggle('running')">
           <span class="ms ms-expand section-arrow" :class="{ open: !collapsed.running }"></span>
-          <span class="section-title">进行中</span>
+          <span class="section-title">Running</span>
           <span class="section-count">{{ running.length }}</span>
         </button>
         <div v-if="!collapsed.running" class="section-body">
-          <div v-if="!running.length" class="todo-hint">没有正在执行的任务</div>
+          <div v-if="!running.length" class="todo-hint">Nothing running</div>
           <div v-for="item in running" :key="item.wi_number" class="todo-item compact">
             <div class="item-line" @click="emit('select', item.wi_number)">
               <span class="item-wi mono">{{ item.display }}</span>
@@ -60,13 +60,13 @@
               <button
                 v-if="item.sessions.length"
                 class="session-link"
-                :title="`跳转到会话 ${item.sessions[0].session_id}`"
+                :title="`Jump to session ${item.sessions[0].session_id}`"
                 @click.stop="emit('openSession', item.sessions[0].session_id)"
               >
                 {{ item.sessions[0].state }}
               </button>
               <span class="item-time">{{ duration(item.start_time) }}</span>
-              <span v-if="item.parallel_peers.length" class="item-flag">并行</span>
+              <span v-if="item.parallel_peers.length" class="item-flag">parallel</span>
             </div>
           </div>
         </div>
@@ -75,11 +75,11 @@
       <section class="todo-section">
         <button class="section-head" @click="toggle('queued')">
           <span class="ms ms-expand section-arrow" :class="{ open: !collapsed.queued }"></span>
-          <span class="section-title">排队中</span>
+          <span class="section-title">Queued</span>
           <span class="section-count">{{ queued.length }}</span>
         </button>
         <div v-if="!collapsed.queued" class="section-body">
-          <div v-if="!queued.length" class="todo-hint">没有排队中的任务</div>
+          <div v-if="!queued.length" class="todo-hint">Nothing queued</div>
           <div v-for="item in queued" :key="item.wi_number" class="todo-item compact">
             <div class="item-line" @click="emit('select', item.wi_number)">
               <span class="item-wi mono">{{ item.display }}</span>
@@ -96,7 +96,7 @@
       <section v-if="issues.length" class="todo-section">
         <button class="section-head" @click="toggle('issues')">
           <span class="ms ms-expand section-arrow" :class="{ open: !collapsed.issues }"></span>
-          <span class="section-title">问题</span>
+          <span class="section-title">Issues</span>
           <span class="section-count hot">{{ issues.length }}</span>
         </button>
         <div v-if="!collapsed.issues" class="section-body">
@@ -173,7 +173,7 @@ const queued = computed(() => props.todo?.queued ?? [])
 const issues = computed(() => (props.todo?.issues ?? []).map(withReason))
 
 const queuedReason = computed(() =>
-  props.schedulerEnabled ? '等待并发空位' : '调度已暂停，恢复后派发',
+  props.schedulerEnabled ? 'waiting for a free slot' : 'scheduler paused, dispatches on resume',
 )
 
 function duration(start: number | null): string {

@@ -24,36 +24,36 @@ _STRING_FIELDS = ("name", "description")
 _TABLES = ("item", "root", "tree")
 
 EXAMPLE_TEMPLATE = """\
-name: 功能开发流程
-description: 从理解上下文到人工验收的标准链路
+name: Feature development
+description: From reading the code to a human sign-off
 params:
   - name: feature
     required: true
-    description: 功能名称
+    description: feature name
   - name: repo_path
     default: src/
-    description: 代码根目录
+    description: source root
 
 item:
   name: "{{ feature }}"
   description: |
-    实现功能：{{ feature }}
-    代码根目录：{{ repo_path }}
+    Implement: {{ feature }}
+    Source root: {{ repo_path }}
   children:
     - name: confirm workitems
       role: user
       description: |
-        确认链路与范围无误后再放行：{{ feature }}
+        Confirm the plan and scope before anything runs: {{ feature }}
     - name: understand context
       role: reviewer
-      description: 阅读 {{ repo_path }}, 输出实现要点
+      description: Read {{ repo_path }} and write down the implementation points
     - name: design
       role: builder
-      description: 输出设计（含接口与数据结构）
+      description: Write the design (interfaces and data structures)
     - name: design review
       role: reviewer
       is_review_wi: true
-      description: 评审设计；不通过则触发迭代
+      description: Review the design; a rejection starts the next iteration
     - name: coding
       role: builder
     - name: code review
@@ -116,10 +116,10 @@ def parse_template_file(path: Path, base: Path | None = None) -> dict:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception as e:
-        template["errors"].append(f"YAML 解析失败：{e}")
+        template["errors"].append(f"YAML could not be parsed: {e}")
         return template
     if not isinstance(raw, dict):
-        template["errors"].append("模板根节点必须是映射（mapping）。")
+        template["errors"].append("the template root must be a mapping.")
         return template
 
     template["name"] = str(raw.get("name") or template["id"])
@@ -127,22 +127,22 @@ def parse_template_file(path: Path, base: Path | None = None) -> dict:
 
     params = raw.get("params") or []
     if not isinstance(params, list):
-        template["errors"].append("params 必须是列表。")
+        template["errors"].append("params must be a list.")
         params = []
     seen: set[str] = set()
     for entry in params:
         if not isinstance(entry, dict) or not entry.get("name"):
-            template["errors"].append("每个参数都需要 name。")
+            template["errors"].append("every param needs a name.")
             continue
         name = str(entry["name"]).strip()
         if name in seen:
-            template["errors"].append(f"参数名重复：{name}")
+            template["errors"].append(f"duplicate param name: {name}")
             continue
         seen.add(name)
         required = bool(entry.get("required"))
         default = entry.get("default")
         if required and default not in (None, ""):
-            template["errors"].append(f"参数 {name} 同时声明了 required 与 default。")
+            template["errors"].append(f"param {name} declares both required and default.")
         template["params"].append(
             {
                 "name": name,
@@ -158,7 +158,7 @@ def parse_template_file(path: Path, base: Path | None = None) -> dict:
             item = raw[key]
             break
     if item is None:
-        template["errors"].append("缺少树根：用 item: {...} 描述任务树。")
+        template["errors"].append("no tree root: describe the tree under item: {...}.")
         return template
     template["item"] = item
 
@@ -184,35 +184,35 @@ def _flatten(node: Any) -> list[Any]:
 def _validate_node(node: Any, declared: set[str], depth: int, is_root: bool = False) -> list[str]:
     errors: list[str] = []
     if not isinstance(node, dict):
-        return ["节点必须是映射（name: …, role: …）。"]
+        return ["a node must be a mapping (name: ..., role: ...)."]
     if depth > MAX_DEPTH:
-        return [f"深度超过 {MAX_DEPTH} 层。"]
+        return [f"deeper than {MAX_DEPTH} levels."]
     name = node.get("name")
     if not name or not isinstance(name, str):
-        errors.append("每个节点都需要字符串 name。")
+        errors.append("every node needs a string name.")
     elif len(name) > 200 and "{{" not in name:
-        errors.append(f"name 过长（>200）：{name[:20]}…")
+        errors.append(f"name too long (>200): {name[:20]}...")
     description = node.get("description") or ""
     if isinstance(description, str) and len(description) > 2000 and "{{" not in description:
-        errors.append("description 过长（>2000）。")
+        errors.append("description too long (>2000).")
     children = node.get("children") or []
     if children and not isinstance(children, list):
-        errors.append("children 必须是列表。")
+        errors.append("children must be a list.")
         children = []
     if children and (node.get("role") or node.get("is_review_wi")):
-        errors.append(f'有 children 的节点不能带 role/is_review_wi：{name}')
+        errors.append(f'a node with children cannot carry role/is_review_wi: {name}')
     if node.get("is_review_wi") and not children and not node.get("role"):
-        errors.append(f"评审节点需要 role：{name}")
+        errors.append(f"a review node needs a role: {name}")
     for field in _STRING_FIELDS:
         value = node.get(field)
         if isinstance(value, str):
             for placeholder in _PLACEHOLDER.findall(value):
                 if placeholder not in declared:
-                    errors.append(f"占位符 {{{{{placeholder}}}}} 未在 params 中声明（{name}）。")
+                    errors.append(f"placeholder {{{{{placeholder}}}}} is not declared in params ({name}).")
     for child in children:
         errors.extend(_validate_node(child, declared, depth + 1))
     if is_root and len(_flatten(node)) > MAX_NODES:
-        errors.append(f"节点数超过 {MAX_NODES}。")
+        errors.append(f"more than {MAX_NODES} nodes.")
     return errors
 
 

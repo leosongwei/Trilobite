@@ -151,7 +151,7 @@ COMMANDS: dict[str, Command] = {
             ("project", "str", "project id / prefix / name"),
             ("limit", "int", "max rows (default 100)"),
         ],
-        examples=['{cmd:"list", args:{name:"项目管理"}}', '{cmd:"list"}'],
+        examples=['{cmd:"list", args:{name:"project"}}', '{cmd:"list"}'],
     ),
     "create": Command(
         name="create",
@@ -185,16 +185,16 @@ COMMANDS: dict[str, Command] = {
         ],
         examples=[
             '{cmd:"create", args:{items:[\n'
-            '   {name:"confirm workitems", description:"这一步会改 a/b/c，跑 3 个任务", role:"user"},\n'
-            '   {name:"实现功能aaa", role:"builder"},\n'
-            '   {name:"跑测试并汇报", role:"reviewer", review:true}]}}',
+            '   {name:"confirm workitems", description:"this will touch a/b/c and run 3 tasks", role:"user"},\n'
+            '   {name:"implement feature aaa", role:"builder"},\n'
+            '   {name:"run tests and report", role:"reviewer", review:true}]}}',
             '{cmd:"create", args:{parent:1000, place:"end", dry_run:true, items:[\n'
-            '   {name:"看一眼前三期计划", role:"user", review:true},\n'
-            '   {name:"实现功能aaa", role:"builder"}]}}',
+            '   {name:"review the first three phases", role:"user", review:true},\n'
+            '   {name:"implement feature aaa", role:"builder"}]}}',
             '{cmd:"create", args:{parent:1000, items:[\n'
-            '   {name:"实现功能aaa", role:"builder", seq:700, lane:"aaa"},\n'
-            '   {name:"实现功能bbb", role:"builder", seq:700, lane:"bbb"},\n'
-            '   {name:"实现功能ccc", role:"builder", seq:700, lane:"ccc"}]}}',
+            '   {name:"implement feature aaa", role:"builder", seq:700, lane:"aaa"},\n'
+            '   {name:"implement feature bbb", role:"builder", seq:700, lane:"bbb"},\n'
+            '   {name:"implement feature ccc", role:"builder", seq:700, lane:"ccc"}]}}',
         ],
     ),
     "update": Command(
@@ -234,7 +234,7 @@ COMMANDS: dict[str, Command] = {
         positional=["wi", "notes"],
         args=[("wi", "int", "work item"), ("notes", "str", "why (optional)")],
         notes=["cancelled items keep their history; real deletion only happens in the UI"],
-        examples=['{cmd:"cancel", args:{wi:423, notes:"建错了"}}'],
+        examples=['{cmd:"cancel", args:{wi:423, notes:"created by mistake"}}'],
     ),
     "complete": Command(
         name="complete",
@@ -246,7 +246,7 @@ COMMANDS: dict[str, Command] = {
             ("notes", "str", "what you did / where you left it (recommended)"),
         ],
         notes=["call this exactly once when the work is done; the run ends right after"],
-        examples=['{cmd:"complete", args:{wi:423, notes:"已实现并通过自测"}}'],
+        examples=['{cmd:"complete", args:{wi:423, notes:"implemented and smoke-tested"}}'],
     ),
     "review": Command(
         name="review",
@@ -259,7 +259,7 @@ COMMANDS: dict[str, Command] = {
             ("notes", "str", "rejection requires actionable notes"),
         ],
         notes=["rejecting copies the segment since the previous review as the next iteration"],
-        examples=['{cmd:"review", args:{wi:424, passed:false, notes:"缺少错误处理"}}'],
+        examples=['{cmd:"review", args:{wi:424, passed:false, notes:"error handling missing"}}'],
     ),
     "template.list": Command(
         name="template.list",
@@ -283,7 +283,7 @@ COMMANDS: dict[str, Command] = {
             ("dry_run", "bool", "preview, nothing is written"),
         ],
         notes=["ask the user for missing required parameters — never guess"],
-        examples=['{cmd:"template.apply", args:{template:"web/feature", values:{feature:"登录"}}}'],
+        examples=['{cmd:"template.apply", args:{template:"web/feature", values:{feature:"login"}}}'],
     ),
     "project.list": Command(
         name="project.list",
@@ -433,9 +433,9 @@ def _flag(value: Any, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
     text = str(value).strip().lower()
-    if text in ("1", "true", "yes", "y", "通过", "pass", "passed", "ok", "approve", "approved"):
+    if text in ("1", "true", "yes", "y", "pass", "passed", "ok", "approve", "approved"):
         return True
-    if text in ("0", "false", "no", "n", "驳回", "reject", "rejected", "fail", "failed"):
+    if text in ("0", "false", "no", "n", "reject", "rejected", "fail", "failed"):
         return False
     return default
 
@@ -835,7 +835,7 @@ def _cmd_review(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dic
     if passed is None:
         raise WbsError(
             'Error: wbs.review needs "passed" (true or false). Example: '
-            '{cmd:"review", args:{wi:424, passed:false, notes:"缺少错误处理"}}'
+            '{cmd:"review", args:{wi:424, passed:false, notes:"error handling missing"}}'
         )
     result = store.review_item(
         wi, passed=bool(passed), notes=args.get("notes"), author=ctx.author

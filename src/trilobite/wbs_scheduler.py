@@ -144,7 +144,7 @@ class WorkItemScheduler:
         if work_dir is None:
             if self.limiter is not None:
                 self.limiter.release()
-            self.store.set_attention(wi, "error", "工作目录未知（无项目且未记录 work_dir）")
+            self.store.set_attention(wi, "error", "unknown working dir (no project and no recorded work_dir)")
             return
 
         session_id, agent = await self.ensure_lane_agent(
@@ -216,7 +216,7 @@ class WorkItemScheduler:
         lines = []
         for sibling in siblings:
             lane = sibling.get("lane") or sibling.get("role") or "-"
-            marker = "  <- 你之前做的" if sibling["wi_number"] == wi else ""
+            marker = "  <- yours" if sibling["wi_number"] == wi else ""
             review = " (review)" if sibling["is_review_wi"] else ""
             if sibling.get("review_result"):
                 review += f" ({sibling['review_result']})"
@@ -284,7 +284,7 @@ class WorkItemScheduler:
                 row = self.store.get(wi)
                 if row is not None and row["status"] == STATUS_WRK:
                     self.store.retry_item(wi, author="scheduler")
-                    self.store.set_attention(wi, "error", "通道会话丢失，已重建")
+                    self.store.set_attention(wi, "error", "lane session was lost, recreated")
             return
 
         wi = self.store.get(lane_row["current_wi"]) if lane_row.get("current_wi") else None

@@ -4,8 +4,8 @@
       <button class="back" @click="close"><span class="ms ms-back"></span> Back</button>
       <span class="title">WorkItems</span>
 
-      <select v-model="projectFilter" class="select" title="按项目过滤">
-        <option :value="null">全部项目</option>
+      <select v-model="projectFilter" class="select" title="Filter by project">
+        <option :value="null">All projects</option>
         <option v-for="p in state.wbs.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
       </select>
 
@@ -13,18 +13,18 @@
         class="sched"
         :class="{ on: state.wbs.enabled }"
         :disabled="busy"
-        :title="state.wbs.enabled ? '点击暂停派发（运行中的任务不被打断）' : '点击恢复派发'"
+        :title="state.wbs.enabled ? 'Pause dispatching (running tasks are not interrupted)' : 'Resume dispatching'"
         @click="toggleScheduler"
       >
-        {{ state.wbs.enabled ? '运行中 ●' : '已暂停' }}
+        {{ state.wbs.enabled ? 'Running ●' : 'Paused' }}
       </button>
 
       <span
         class="concurrency"
         :class="{ full: autoFull }"
-        :title="autoFull ? '已达 max_auto_sessions，排队中的 WI 会在有空位时派发' : '自动会话并发'"
+        :title="autoFull ? 'max_auto_sessions reached; queued WIs dispatch when a slot frees up' : 'Auto session concurrency'"
       >
-        自动会话 {{ auto.running }}/{{ auto.limit }}
+        Auto sessions {{ auto.running }}/{{ auto.limit }}
       </span>
 
       <button class="primary" @click="openDialog(null)">
@@ -32,19 +32,19 @@
       </button>
 
       <div class="tabs">
-        <button :class="{ active: tab === 'table' }" @click="setTab('table')">主视图</button>
-        <button :class="{ active: tab === 'tree' }" @click="setTab('tree')">树视图</button>
+        <button :class="{ active: tab === 'table' }" @click="setTab('table')">Table</button>
+        <button :class="{ active: tab === 'tree' }" @click="setTab('tree')">Tree</button>
       </div>
 
       <span class="spacer"></span>
-      <span class="sync" :title="`数据版本 ${state.wbs.version}`">已同步 {{ lastSync }}</span>
-      <button class="reload" :disabled="state.wbs.loading" title="重新拉取" @click="reload">
+      <span class="sync" :title="`data version ${state.wbs.version}`">synced {{ lastSync }}</span>
+      <button class="reload" :disabled="state.wbs.loading" title="Reload" @click="reload">
         <span class="ms ms-schedule"></span>
       </button>
     </div>
 
     <div v-if="healthBanner" class="banner danger">
-      <span class="banner-text">库状态：{{ healthBanner }}</span>
+      <span class="banner-text">Library status: {{ healthBanner }}</span>
       <button class="banner-x" @click="healthDismissed = true"><span class="ms ms-close"></span></button>
     </div>
     <div v-if="state.wbs.error" class="banner danger">
@@ -56,17 +56,17 @@
         <div class="filters">
           <span v-for="(f, i) in filters" :key="i" class="chip">
             <span class="chip-label">{{ chipLabel(f) }}</span>
-            <button class="chip-x" title="移除" @click="removeFilter(i)"><span class="ms ms-close"></span></button>
+            <button class="chip-x" title="Remove" @click="removeFilter(i)"><span class="ms ms-close"></span></button>
           </span>
-          <button class="chip-add" title="添加过滤器" @click="addOpen = !addOpen">
+          <button class="chip-add" title="Add filter" @click="addOpen = !addOpen">
             <span class="ms ms-add"></span>
           </button>
           <div v-if="addOpen" class="add-panel">
             <select v-model="newType" class="select small">
-              <option value="name">名称包含</option>
-              <option value="status">状态</option>
-              <option value="role">角色</option>
-              <option value="project">项目</option>
+              <option value="name">Name contains</option>
+              <option value="status">Status</option>
+              <option value="role">Role</option>
+              <option value="project">Project</option>
             </select>
             <select v-if="newType === 'status'" v-model="newValue" class="select small">
               <option v-for="s in STATUSES" :key="s" :value="s">{{ s }}</option>
@@ -74,13 +74,13 @@
             <select v-else-if="newType === 'project'" v-model="newValue" class="select small">
               <option v-for="p in state.wbs.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
             </select>
-            <input v-else v-model="newValue" class="input small" placeholder="值" @keyup.enter="addFilter" />
-            <label class="neg" title="取反：保留不匹配的条目">
+            <input v-else v-model="newValue" class="input small" placeholder="Value" @keyup.enter="addFilter" />
+            <label class="neg" title="Invert: keep the items that do not match">
               <input v-model="newNegate" type="checkbox" />
-              非
+              Not
             </label>
-            <button class="btn primary" :disabled="!newValue.trim()" @click="addFilter">添加</button>
-            <button class="btn" @click="addOpen = false">取消</button>
+            <button class="btn primary" :disabled="!newValue.trim()" @click="addFilter">Add</button>
+            <button class="btn" @click="addOpen = false">Cancel</button>
           </div>
           <span class="count">{{ filtered.length }} / {{ state.wbs.items.length }}</span>
         </div>
@@ -260,8 +260,8 @@ const healthBanner = computed(() => {
 
 const emptyText = computed(() =>
   state.wbs.items.length
-    ? '没有匹配的 WorkItem（检查过滤器）'
-    : '还没有 WorkItem，点 [+ WorkItem] 新建',
+    ? 'No matching WorkItem (check the filters)'
+    : 'No WorkItems yet -- use [+ WorkItem] to create one',
 )
 
 const filtered = computed<WbsItem[]>(() => {
@@ -325,7 +325,7 @@ function openSession(sessionId: string) {
   void selectSession(sessionId)
 }
 
-// "添加子任务（详细）": close the drawer so the dialog is not layered on top
+// "Add subtask (detailed)": close the drawer so the dialog is not layered on top
 // of it, then open the regular create dialog with this WI as the parent -- that
 // is the only path that can add a decomposition node (children of children).
 function openDetailedCreate(wi: number) {
@@ -359,16 +359,16 @@ async function withBusy(fn: () => Promise<unknown>, confirmText?: string): Promi
 
 function cancelItem(wi: number) {
   const item = state.wbs.items.find((i) => i.wi_number === wi)
-  const label = item ? `${item.display}「${item.name}」` : `WI${wi}`
-  void withBusy(() => cancelWbsItem(wi), `取消 ${label}？未完成的子任务会一起取消。`)
+  const label = item ? `${item.display} "${item.name}"` : `WI${wi}`
+  void withBusy(() => cancelWbsItem(wi), `Cancel ${label}? Unfinished subtasks are cancelled with it.`)
 }
 
 function deleteItem(wi: number) {
   const item = state.wbs.items.find((i) => i.wi_number === wi)
-  const label = item ? `${item.display}「${item.name}」` : `WI${wi}`
+  const label = item ? `${item.display} "${item.name}"` : `WI${wi}`
   void withBusy(
     () => deleteWbsItem(wi),
-    `递归删除 ${label} 及其子树？\n已完成的任务也会一起删除，工作项的历史随之消失。`,
+    `Delete ${label} and its subtree?\nCompleted tasks go too, and the work-item history disappears with them.`,
   )
 }
 
@@ -381,16 +381,16 @@ function retry(wi: number) {
 }
 
 function approve(wi: number) {
-  const notes = prompt('通过备注（可空）')
+  const notes = prompt('Approval note (optional)')
   if (notes === null) return
   void withBusy(() => reviewWbsItem(wi, true, notes || undefined))
 }
 
 function reject(wi: number) {
-  const notes = prompt('驳回原因（必填）：将复制上一评审之后的任务段作为下一轮迭代，后续任务序号顺延')
+  const notes = prompt('Rejection reason (required): the tasks since the last review are copied as the next iteration and later seqs shift down')
   if (notes === null) return
   if (!notes.trim()) {
-    alert('驳回必须填写原因')
+    alert('A rejection needs a reason')
     return
   }
   void withBusy(() => reviewWbsItem(wi, false, notes.trim()))

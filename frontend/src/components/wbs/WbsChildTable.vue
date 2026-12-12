@@ -3,34 +3,34 @@
     <div class="ct-head">
       <span class="ct-title">{{ title }}</span>
       <span class="ct-hint">
-        表格里每一行都是一个原子任务（可执行）；留空角色 = <code>user</code>（你来做）
+        Every row is an atomic task (executable); leave Role empty = <code>user</code> (you do it)
       </span>
-      <span v-if="dirty" class="ct-dirty">未保存</span>
+      <span v-if="dirty" class="ct-dirty">unsaved</span>
     </div>
 
     <div v-if="live.length || rows.length" class="ct-grid" :class="{ live: isLive }">
       <div class="ct-row ct-labels">
         <template v-if="isLive">
-          <span>序号</span>
-          <span>名称</span>
-          <span>描述</span>
-          <span>角色</span>
-          <span class="ct-mid">评审</span>
-          <span>状态</span>
-          <span>会话</span>
+          <span>Seq</span>
+          <span>Name</span>
+          <span>Description</span>
+          <span>Role</span>
+          <span class="ct-mid">Review</span>
+          <span>Status</span>
+          <span>Session</span>
           <span></span>
         </template>
         <template v-else>
-          <span>名称</span>
-          <span>描述</span>
-          <span>角色</span>
-          <span>序号</span>
-          <span class="ct-mid">评审</span>
+          <span>Name</span>
+          <span>Description</span>
+          <span>Role</span>
+          <span>Seq</span>
+          <span class="ct-mid">Review</span>
           <span></span>
         </template>
       </div>
 
-      <!-- existing children: edited locally, written on 保存 -->
+      <!-- existing children: edited locally, written on Save -->
       <div
         v-for="(row, i) in live"
         :key="row.item.wi_number"
@@ -39,7 +39,7 @@
         @click="openRow(row)"
       >
         <span class="mono ct-dim">
-          <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="与同序号任务并行">∥</span>{{ row.item.sequence_num }}
+          <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="Parallel with tasks of the same seq">∥</span>{{ row.item.sequence_num }}
         </span>
         <div
           v-for="field in FIELDS"
@@ -58,8 +58,8 @@
               @keydown.enter.prevent="confirmCell"
               @keydown.esc.prevent="cancelCell"
             />
-            <button class="ct-ok" title="确认这一格的修改" @click.stop="confirmCell"><span class="ms ms-check"></span></button>
-            <button class="ct-undo" title="取消这一格的修改" @click.stop="cancelCell"><span class="ms ms-back"></span></button>
+            <button class="ct-ok" title="Confirm this cell's edit" @click.stop="confirmCell"><span class="ms ms-check"></span></button>
+            <button class="ct-undo" title="Discard this cell's edit" @click.stop="cancelCell"><span class="ms ms-back"></span></button>
           </template>
           <span
             v-else
@@ -83,7 +83,7 @@
           <button
             v-if="row.item.sessions.length"
             class="ct-link mono"
-            :title="`跳转到会话 ${row.item.sessions[0].session_id}`"
+            :title="`Open session ${row.item.sessions[0].session_id}`"
             @click.stop="emit('openSession', row.item.sessions[0].session_id)"
           >
             {{ row.item.sessions[0].role }}
@@ -92,17 +92,17 @@
         </span>
         <span class="ct-actions">
           <template v-if="canReorder && row.item.status === 'ASN'">
-            <button class="ct-btn" title="上移" :disabled="busy || i === 0" @click.stop="moveRow(i, -1)">↑</button>
+            <button class="ct-btn" title="Move up" :disabled="busy || i === 0" @click.stop="moveRow(i, -1)">↑</button>
             <button
               class="ct-btn"
-              title="下移"
+              title="Move down"
               :disabled="busy || i === live.length - 1"
               @click.stop="moveRow(i, 1)"
             >
               ↓
             </button>
-            <button class="ct-btn" title="移动到其它父 WI" :disabled="busy" @click.stop="emit('move', row.item)">
-              移动
+            <button class="ct-btn" title="Move to another parent WI" :disabled="busy" @click.stop="emit('move', row.item)">
+              Move
             </button>
           </template>
         </span>
@@ -111,19 +111,19 @@
       <!-- being added: one row per new atomic task -->
       <div v-for="(row, i) in rows" :key="`new-${i}`" class="ct-row">
         <template v-if="isLive">
-          <input v-model="row.seq" class="input small mono" placeholder="自动" @input="touch" />
+          <input v-model="row.seq" class="input small mono" placeholder="auto" @input="touch" />
           <input
             v-model="row.name"
             class="input small"
             maxlength="200"
-            :placeholder="`子任务 ${i + 1}`"
+            :placeholder="`Subtask ${i + 1}`"
             @input="touch"
           />
           <input
             v-model="row.description"
             class="input small"
             maxlength="2000"
-            placeholder="描述（可选）"
+            placeholder="Description (optional)"
             :title="row.description"
             @input="touch"
           />
@@ -137,9 +137,9 @@
           <label class="ct-mid ct-check">
             <input v-model="row.review" type="checkbox" @change="touch" />
           </label>
-          <span class="ct-new">新</span>
+          <span class="ct-new">New</span>
           <span class="ct-dim">-</span>
-          <button class="ct-del" title="删除这一行" @click="remove(i)">
+          <button class="ct-del" title="Delete this row" @click="remove(i)">
             <span class="ms ms-close"></span>
           </button>
         </template>
@@ -148,14 +148,14 @@
             v-model="row.name"
             class="input small"
             maxlength="200"
-            :placeholder="`子任务 ${i + 1}`"
+            :placeholder="`Subtask ${i + 1}`"
             @input="touch"
           />
           <input
             v-model="row.description"
             class="input small"
             maxlength="2000"
-            placeholder="描述（可选）"
+            placeholder="Description (optional)"
             :title="row.description"
             @input="touch"
           />
@@ -166,27 +166,27 @@
             placeholder="user"
             @input="touch"
           />
-          <input v-model="row.seq" class="input small mono" placeholder="自动" @input="touch" />
+          <input v-model="row.seq" class="input small mono" placeholder="auto" @input="touch" />
           <label class="ct-mid ct-check">
             <input v-model="row.review" type="checkbox" @change="touch" />
           </label>
-          <button class="ct-del" title="删除这一行" @click="remove(i)">
+          <button class="ct-del" title="Delete this row" @click="remove(i)">
             <span class="ms ms-close"></span>
           </button>
         </template>
       </div>
     </div>
-    <div v-else class="ct-empty">还没有子任务。没有子任务的 WI 自己就是一个原子任务。</div>
+    <div v-else class="ct-empty">No subtasks yet. A WI without subtasks is itself one atomic task.</div>
 
     <div class="ct-foot">
-      <button class="ct-add" @click="add"><span class="ms ms-add"></span> 添加子任务</button>
+      <button class="ct-add" @click="add"><span class="ms ms-add"></span> Add subtask</button>
       <button v-if="detailedLabel" class="ct-add" @click="emit('addDetailed')">
         <span class="ms ms-add"></span> {{ detailedLabel }}
       </button>
       <span v-if="errors.length" class="ct-errors">{{ errors[0] }}</span>
       <span v-else-if="summary" class="ct-summary">{{ summary }}</span>
       <span class="ct-gap"></span>
-      <button v-if="dirty" class="ct-reset" :disabled="busy" @click="reset">撤销修改</button>
+      <button v-if="dirty" class="ct-reset" :disabled="busy" @click="reset">Discard</button>
       <button
         v-if="saveLabel"
         class="ct-submit"
@@ -211,7 +211,7 @@ import type { WbsItem } from '../../types'
 import WbsStatusBadge from './WbsStatusBadge.vue'
 import { emptyChildRow, type ChildRow } from './childRows'
 
-/** A child row being edited locally; nothing is written until 保存. */
+/** A child row being edited locally; nothing is written until Save. */
 interface LiveRow {
   item: WbsItem
   name: string
@@ -224,12 +224,12 @@ const props = withDefaults(
   defineProps<{
     /** New rows still being written (v-model). */
     modelValue: ChildRow[]
-    /** Children that already exist; edits stay local until 保存. */
+    /** Children that already exist; edits stay local until Save. */
     existing?: WbsItem[]
     busy?: boolean
     title?: string
     canReorder?: boolean
-    /** When set, the footer shows a 保存 button that writes the whole table. */
+    /** When set, the footer shows a Save button that writes the whole table. */
     saveLabel?: string
     /** When set, the footer shows a button that opens the full create dialog. */
     detailedLabel?: string
@@ -237,7 +237,7 @@ const props = withDefaults(
   {
     existing: () => [],
     busy: false,
-    title: '子 WI',
+    title: 'Sub-WI',
     canReorder: true,
     saveLabel: '',
     detailedLabel: '',
@@ -281,15 +281,15 @@ function isEditing(row: LiveRow, field: Field): boolean {
 function cellText(row: LiveRow, field: Field): string {
   const value = row[field].trim()
   if (value) return value
-  if (field === 'role') return row.item.is_atomic ? 'user' : '（分解节点）'
-  return field === 'description' ? '（无描述）' : '（未命名）'
+  if (field === 'role') return row.item.is_atomic ? 'user' : '(grouped node)'
+  return field === 'description' ? '(no description)' : '(unnamed)'
 }
 
 function cellTitle(row: LiveRow, field: Field): string {
   if (field === 'role' && !roleEditable(row.item)) {
-    return '只有待派发（ASN）的原子任务能改角色'
+    return 'Only atomic tasks in ASN (awaiting dispatch) can change role'
   }
-  return `${row[field] || cellText(row, field)}\n双击编辑`
+  return `${row[field] || cellText(row, field)}\nDouble-click to edit`
 }
 
 function cellDirty(row: LiveRow, field: Field): boolean {
@@ -308,7 +308,7 @@ function findRow(wi: number): LiveRow | undefined {
   return live.value.find((row) => row.item.wi_number === wi)
 }
 
-/** ✅ commits the cell into the local draft (still needs the bottom 保存). */
+/** ✅ commits the cell into the local draft (still needs the bottom Save). */
 function confirmCell() {
   const target = editing.value
   if (target) {
@@ -360,12 +360,12 @@ const anyReview = computed(
 const errors = computed(() => {
   const out: string[] = []
   live.value.forEach((row, i) => {
-    if (!row.name.trim()) out.push(`第 ${i + 1} 行缺少名称`)
+    if (!row.name.trim()) out.push(`Row ${i + 1} is missing a name`)
   })
   rows.value.forEach((row, i) => {
-    if (!row.name.trim()) out.push(`新子任务第 ${i + 1} 行缺少名称`)
+    if (!row.name.trim()) out.push(`New subtask row ${i + 1} is missing a name`)
     const seq = row.seq.trim()
-    if (seq && !(Number(seq) > 0)) out.push(`新子任务第 ${i + 1} 行的序号必须是正数`)
+    if (seq && !(Number(seq) > 0)) out.push(`New subtask row ${i + 1} needs a positive seq`)
   })
   return out
 })
@@ -376,11 +376,11 @@ const summary = computed(() => {
   const humans =
     live.value.filter((row) => !row.role.trim() || row.role.trim() === 'user').length +
     rows.value.filter((row) => !row.role.trim() || row.role.trim() === 'user').length
-  const parts = [`${count} 个子任务`]
-  if (humans) parts.push(`${humans} 个由你完成`)
-  if (anyReview.value) parts.push('含评审节点')
+  const parts = [`${count} subtasks`]
+  if (humans) parts.push(`${humans} for you`)
+  if (anyReview.value) parts.push('includes review')
   const added = rows.value.length
-  if (added) parts.push(`新增 ${added} 个`)
+  if (added) parts.push(`${added} new`)
   return parts.join(' · ')
 })
 
