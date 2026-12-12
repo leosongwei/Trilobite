@@ -963,6 +963,140 @@ class WorkItemStore:
             )
 
     # ------------------------------------------------------------------
+    # batch child save
+    # ------------------------------------------------------------------
+    def save_children(self, parent: Any, items: Any, author: str = "user") -> dict[str, Any]:
+        """Apply a whole child list -- edits, order and new items -- in one transaction.
+
+        ``items`` is the complete child list in the order the user wants it:
+        rows carrying ``wi`` are the existing children (every one of them must be
+        present, in the desired order), rows without ``wi`` are appended as new
+        children after them. Field edits follow ``update_item``'s rules (name and
+        description always, role only on an atomic ASN item), and reordering is a
+        permutation of the existing sequence numbers, so untouched siblings keep
+        their numbers and parallel groups stay grouped.
+
+        Doing it in one transaction is the point: the scheduler only ever sees
+        the finished state, never a half-applied reorder.
+        """
+        parent_wi = parse_wi(parent)
+        self.must_get(parent_wi)
+        if not isinstance(items, list) or not items:
+            raise WbsError("Error: the child list is empty.")
+
+        current = {row["wi_number"]: row for row in self.children_of(parent_wi)}
+        order: list[int] = []
+        edits: dict[int, dict[str, str]] = {}
+        created_specs: list[dict] = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                raise WbsError("Error: each child must be an object.")
+            raw_wi = raw.get("wi", raw.get("wi_number"))
+            if raw_wi in (None, ""):
+                created_specs.append(raw)
+                continue
+            wi = parse_wi(raw_wi)
+            row = current.get(wi)
+            if row is None:
+                raise WbsError(
+                    f"Error: {format_wi(wi)} is not a direct task of {format_wi(parent_wi)}."
+                )
+            order.append(wi)
+            edits[wi] = raw
+        if created_specs and len(order) != len(items):
+            pass  # mixed lists are fine: existing rows first, new ones appended
+        missing = set(current) - set(order)
+        if missing:
+            names = ", ".join(format_wi(wi) for wi in sorted(missing))
+            raise WbsError(
+                f"Error: the list must contain every current child of "
+                f"{format_wi(parent_wi)}; missing {names}."
+            )
+        if len(order) != len(set(order)):
+            raise WbsError("Error: the same WI appears twice in the child list.")
+
+        # Reordering is a permutation of the numbers already in use, so no
+        # unrelated sibling gets renumbered.
+        targets = sorted(current[wi]["sequence_num"] for wi in order)
+        seq_updates: dict[int, int] = {}
+        for wi, target in zip(order, targets):
+            if current[wi]["sequence_num"] != target:
+                if current[wi]["status"] != STATUS_ASN:
+                    raise WbsError(
+                        f"Error: {format_wi(wi)} is {current[wi]['status']}; only ASN tasks "
+                        "can be reordered."
+                    )
+                seq_updates[wi] = target
+
+        field_updates: dict[int, dict[str, Any]] = {}
+        for wi, raw in edits.items():
+            row = current[wi]
+            updates: dict[str, Any] = {}
+            if "name" in raw and raw["name"] is not None:
+                name = _clean_text(raw["name"], "name", NAME_MAX).strip()
+                if name and name != row["name"]:
+                    updates["name"] = name
+            if "description" in raw or "desc" in raw:
+                description = _clean_text(raw.get("description"), "description", DESC_MAX)
+                if description != (row["description"] or ""):
+                    updates["description"] = description
+            if raw.get("role") is not None:
+                role = str(raw["role"]).strip() or USER_ROLE
+                if role != (row["role"] or ""):
+                    if not self.is_atomic(wi) or row["status"] != STATUS_ASN:
+                        raise WbsError(
+                            f"Error: {format_wi(wi)} is not an ASN atomic task; its role "
+                            "cannot change now."
+                        )
+                    conflict = self.lane_role(row["parent_wi"], role)
+                    if conflict and conflict not in (role, row["role"]):
+                        raise WbsError(
+                            f'Error: lane "{role}" is already used by role "{conflict}" '
+                            f"under {format_wi(row['parent_wi'])}."
+                        )
+                    updates["role"] = role
+            if updates:
+                field_updates[wi] = updates
+
+        if not seq_updates and not field_updates and not created_specs:
+            return {"updated": [], "created": [], "reordered": False}
+
+        with self.db.transaction():
+            ts = now()
+            for wi, updates in field_updates.items():
+                sets = ", ".join(f"{key} = ?" for key in updates)
+                self.db.conn.execute(
+                    f"UPDATE work_items SET {sets}, updated_at = ? WHERE wi_number = ?",
+                    [*updates.values(), ts, wi],
+                )
+            for wi, sequence in seq_updates.items():
+                self.db.conn.execute(
+                    "UPDATE work_items SET sequence_num = ?, updated_at = ? WHERE wi_number = ?",
+                    (sequence, ts, wi),
+                )
+            created: list[int] = []
+            if created_specs:
+                created = self.create_tree(
+                    created_specs, parent=parent_wi, place="end", author=author
+                )["created"]
+            self._bump()
+            self.add_event(
+                parent_wi,
+                None,
+                "save",
+                {
+                    "updated": sorted(field_updates),
+                    "reordered": sorted(seq_updates),
+                    "created": created,
+                },
+            )
+        return {
+            "updated": sorted(field_updates),
+            "created": created,
+            "reordered": bool(seq_updates),
+        }
+
+    # ------------------------------------------------------------------
     # update / move
     # ------------------------------------------------------------------
     def update_item(

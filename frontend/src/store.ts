@@ -901,6 +901,8 @@ const wbsMutations = {
   createWbsTree: (body: api.WbsItemsBody) => wbsWrite(() => api.createWbsTree(body)),
   createWbsChildren: (wi: number, body: api.WbsItemsBody) =>
     wbsWrite(() => api.createWbsChildren(wi, body)),
+  saveWbsChildren: (wi: number, body: api.WbsItemsBody) =>
+    wbsWrite(() => api.saveWbsChildren(wi, body)),
   patchWbsItem: (wi: number, body: api.WbsUpdateBody) => wbsWrite(() => api.patchWbsItem(wi, body)),
   moveWbsItem: (wi: number, body: Parameters<typeof api.moveWbsItem>[1]) =>
     wbsWrite(() => api.moveWbsItem(wi, body)),

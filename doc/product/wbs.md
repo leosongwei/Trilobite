@@ -56,6 +56,7 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 - `complete`/`review` 成功返回 `{"wi_closed": true}`：结果照常落盘与广播，但**不再发起下一次 LLM 请求**，run 到此结束。
 - `get` 打印该 WI 的 `description`（任务简报本身，不截断到看不见）以及每个子 WI 的一行描述摘要，外加状态、lane、评审标记、lane 会话与 notes——复刻/核对一棵树不需要绕去查库。
 - `create` 的 `items` 每项支持 `name`/`description`/`role`/`seq`/`lane`/`review`/`children`；`dry_run: true` 只返回算出来的序号计划。创建本身不启动 run，但调度器默认在跑，所以任务轮到时会被自动派发（这就是建树默认先放 `confirm workitems` 闸口的原因）。
+- 子任务表的批量保存走 `WorkItemStore.save_children()`：**单事务**写完「字段编辑 + 顺序 + 新增子 WI」。顺序调整是把现有序号做一次置换（不重排无关兄弟，并行组不拆），只有 ASN 项能移动；角色只能在「原子 + ASN」时改；名称/描述随时可改。一次事务的意义是调度器只看到最终状态，不会在执行中途看到应用了一半的重排。
 - 所有拒绝都返回 `Error: …` + 正确用法，让模型自我纠正。
 
 ## 模板
@@ -68,11 +69,11 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 
 ## API
 
-`/api/wbs` 下：`GET /state?since=`（版本号 + 调度开关 + `db_health` + 并发计数）、`POST /scheduler`、`GET /items`、`GET /tree`、`GET /items/{wi}`、`POST /items`、`POST /items/{wi}/children`、`POST /items/tree`、`PATCH /items/{wi}`、`POST /items/{wi}/move`、`POST /items/{wi}/close`、`/cancel`、`/review`、`/retry`、`/comments`、`DELETE /items/{wi}`、`GET /todo`、`GET /events`、`GET /projects`、`GET /templates`、`POST /templates/{id}/apply`。前端 3 秒轮询 `/state`，版本变了才拉全量。
+`/api/wbs` 下：`GET /state?since=`（版本号 + 调度开关 + `db_health` + 并发计数）、`POST /scheduler`、`GET /items`、`GET /tree`、`GET /items/{wi}`、`POST /items`、`POST /items/{wi}/children`、`POST /items/tree`、`PATCH /items/{wi}`、`POST /items/{wi}/move`、`POST /items/{wi}/close`、`/cancel`、`/review`、`/retry`、`/comments`、`DELETE /items/{wi}`、`PUT /items/{wi}/children`（整张子任务表一次提交：改名/描述/角色 + 顺序 + 新行）、`GET /todo`、`GET /events`、`GET /projects`、`GET /templates`、`POST /templates/{id}/apply`。前端 3 秒轮询 `/state`，版本变了才拉全量。
 
 ## 前端
 
-`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转；行内按钮：详情、未终态给「取消」、已终态给「删除」）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 排队中 + issues）、`WbsDetailDrawer`（右侧抽屉，**左边缘可拖动改宽度**、记 localStorage；字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置，提交即写入——没有 dry run 确认步；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（**唯一的子任务编辑器，创建对话框与详情抽屉共用**：已存在的子 WI 以只读行列在上方（序号/状态/会话，ASN 行可 ↑↓ 调序与「移动」），下面逐行输入新子任务（名称/描述/角色/序号/评审），角色留空即 `user`；抽屉里填完点【追加 N 项】= `POST /items/{wi}/children` 立刻落库，创建对话框里则由底部的【创建】一并写入；抽屉里另有【添加子任务（详细）】，关掉抽屉改用完整创建对话框、以该 WI 为父——这是加分解节点（非原子子任务）的唯一入口）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
+`WbsView.vue` 容器（顶栏：项目下拉 / 调度开关 / 并发指示 / `[+ WorkItem]` / 主视图·树视图 Tab；库健康与错误横幅），子组件在 `components/wbs/`：`WbsTableView`（排序 + 并行档标记 + 会话跳转；行内按钮：详情、未终态给「取消」、已终态给「删除」）、`WbsTreeView`（递归树 + 展开态）、`WbsTodoPanel`（需要你处理 / 进行中 / 排队中 + issues）、`WbsDetailDrawer`（右侧抽屉，**左边缘可拖动改宽度**、记 localStorage；字段/编辑/子任务调序与移动/notes 时间线/迭代链）、`WbsItemDialog`（空白 / 批量 / 从模板三 Tab，插入位置，提交即写入——没有 dry run 确认步；空白 Tab 里带一张**子 WI 表格**，一行一个默认原子的子任务），`WbsChildTable`（**唯一的子任务编辑器，创建对话框与详情抽屉共用**：已存在的子 WI 以只读行列在上方（序号/状态/会话，ASN 行可 ↑↓ 调序与「移动」），下面逐行输入新子任务（名称/描述/角色/序号/评审），角色留空即 `user`；抽屉里**所有改动都是本地草稿**（改名称/描述/角色、↑↓ 调序、新增行），底部出现【保存】才把整张表一次写完 —— 建树时则随底部的【创建】一并写入；抽屉里另有【添加子任务（详细）】，关掉抽屉改用完整创建对话框、以该 WI 为父——这是加分解节点（非原子子任务）的唯一入口）、`WbsTemplateForm`、`WbsStatusBadge`。侧边栏有 `[WorkItems]` 入口，WBS 会话行显示角色与当前 WI 徽章（lane 不显示）。
 
 ## 代码
 

@@ -137,13 +137,12 @@
             :existing="detail.children ?? []"
             :busy="busy"
             :title="`子任务 ${(detail.children ?? []).length + newChildren.length} 项`"
-            action-label="追加"
+            save-label="保存"
             detailed-label="添加子任务（详细）"
             @select="emit('select', $event)"
             @open-session="emit('openSession', $event)"
-            @reorder="reorder"
             @move="startMove"
-            @submit="appendChildren"
+            @save="saveChildren"
             @add-detailed="emit('addDetailed', detail.wi_number)"
           />
           <div v-if="moving" class="move-bar">
@@ -215,7 +214,7 @@ import type { WbsUpdateBody } from '../../api'
 import { useStore } from '../../store'
 import WbsStatusBadge from './WbsStatusBadge.vue'
 import WbsChildTable from './WbsChildTable.vue'
-import { childRowsToItems, type ChildRow } from './childRows'
+import type { ChildRow } from './childRows'
 
 const props = defineProps<{ wi: WbsItem | null }>()
 
@@ -238,7 +237,7 @@ const {
   reviewWbsItem,
   retryWbsItem,
   commentWbsItem,
-  createWbsChildren,
+  saveWbsChildren,
   deleteWbsItem,
 } = useStore()
 
@@ -490,20 +489,15 @@ async function addComment() {
 // Reordering swaps the sequence numbers of two siblings; items sharing a
 // sequence number form a parallel grade and cannot be ordered against each
 // other, so the button does nothing there.
-async function reorder(child: WbsItem, dir: -1 | 1) {
-  const kids = detail.value?.children ?? []
-  const index = kids.findIndex((k) => k.wi_number === child.wi_number)
-  const other = kids[index + dir]
-  if (!other || other.sequence_num === child.sequence_num) return
-  await run(() => patchWbsItem(child.wi_number, { sequence_num: other.sequence_num }))
-}
-
-/** Write the drafted rows under this WI, then reload the detail. */
-async function appendChildren() {
+/**
+ * Push the whole child table in one request: field edits, the new order and any
+ * new rows. One transaction on the server, so the scheduler never sees a
+ * half-applied reorder.
+ */
+async function saveChildren(items: Record<string, unknown>[]) {
   const d = detail.value
-  if (!d || !newChildren.value.length) return
-  const items = childRowsToItems(newChildren.value)
-  if (await run(() => createWbsChildren(d.wi_number, { items }))) {
+  if (!d || !items.length) return
+  if (await run(() => saveWbsChildren(d.wi_number, { items }))) {
     newChildren.value = []
     await refresh()
   }

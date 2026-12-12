@@ -482,6 +482,14 @@ export function createWbsChildren(wi: number | string, body: WbsItemsBody): Prom
   return wbsRequest(`/api/wbs/items/${encode(String(wi))}/children`, wbsJson('POST', body))
 }
 
+/** One shot for the whole child table: edits, order and new rows. */
+export function saveWbsChildren(
+  wi: number | string,
+  body: WbsItemsBody,
+): Promise<{ updated: number[]; created: number[]; reordered: boolean }> {
+  return wbsRequest(`/api/wbs/items/${encode(String(wi))}/children`, wbsJson('PUT', body))
+}
+
 export interface WbsUpdateBody {
   name?: string
   description?: string

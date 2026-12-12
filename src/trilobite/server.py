@@ -1463,6 +1463,18 @@ async def wbs_create_children(wi: str, req: WbsItemsRequest):
         raise HTTPException(400, str(e))
 
 
+@app.put("/api/wbs/items/{wi}/children")
+async def wbs_save_children(wi: str, req: WbsItemsRequest):
+    """Apply a whole child list (edits + order + new items) in one transaction."""
+    store = _wbs_store()
+    if not req.items:
+        raise HTTPException(400, "items is required")
+    try:
+        return store.save_children(parse_wi(wi), req.items, author="user")
+    except WbsError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/wbs/items/tree")
 async def wbs_create_tree(req: WbsItemsRequest):
     store = _wbs_store()

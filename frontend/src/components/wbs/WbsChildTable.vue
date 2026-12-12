@@ -5,11 +5,12 @@
       <span class="ct-hint">
         表格里每一行都是一个原子任务（可执行）；留空角色 = <code>user</code>（你来做）
       </span>
+      <span v-if="dirty" class="ct-dirty">未保存</span>
     </div>
 
-    <div v-if="existing.length || rows.length" class="ct-grid" :class="{ live: existing.length > 0 }">
+    <div v-if="live.length || rows.length" class="ct-grid" :class="{ live: isLive }">
       <div class="ct-row ct-labels">
-        <template v-if="live">
+        <template v-if="isLive">
           <span>序号</span>
           <span>名称</span>
           <span>描述</span>
@@ -29,40 +30,75 @@
         </template>
       </div>
 
-      <!-- already created: read-only summary + reorder/move -->
+      <!-- existing children: edited locally, written on 保存 -->
       <div
-        v-for="child in existing"
-        :key="child.wi_number"
+        v-for="(row, i) in live"
+        :key="row.item.wi_number"
         class="ct-row live-row"
-        :class="{ parallel: child.parallel_peers.length > 0 }"
-        @click="emit('select', child.wi_number)"
+        :class="{ parallel: row.item.parallel_peers.length > 0, touched: row.touched }"
+        @click="emit('select', row.item.wi_number)"
       >
         <span class="mono ct-dim">
-          <span v-if="child.parallel_peers.length" class="ct-parallel" title="与同序号任务并行">∥</span>{{ child.sequence_num }}
+          <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="与同序号任务并行">∥</span>{{ row.item.sequence_num }}
         </span>
-        <span class="ct-text" :title="child.name">{{ child.name }}</span>
-        <span class="ct-text ct-dim" :title="child.description">{{ oneLine(child.description) }}</span>
-        <span class="ct-dim">{{ child.role || '-' }}</span>
-        <span class="ct-mid ct-dim">{{ child.is_review_wi ? '✓' : '' }}</span>
+        <input
+          v-model="row.name"
+          class="input small"
+          maxlength="200"
+          :title="row.item.name"
+          @click.stop
+          @input="touchLive(row)"
+        />
+        <input
+          v-model="row.description"
+          class="input small"
+          maxlength="2000"
+          placeholder="描述（可选）"
+          :title="row.description"
+          @click.stop
+          @input="touchLive(row)"
+        />
+        <input
+          v-model="row.role"
+          class="input small"
+          :list="roleEditable(row.item) ? 'wbs-role-presets' : undefined"
+          :placeholder="row.item.is_atomic ? 'user' : '-'"
+          :disabled="!roleEditable(row.item)"
+          :title="roleEditable(row.item) ? '角色' : '只有待派发（ASN）的原子任务能改角色'"
+          @click.stop
+          @input="touchLive(row)"
+        />
+        <span class="ct-mid ct-dim">{{ row.item.is_review_wi ? '✓' : '' }}</span>
         <span>
-          <WbsStatusBadge :status="child.status" :review-result="child.review_result" :attention="child.attention" />
+          <WbsStatusBadge
+            :status="row.item.status"
+            :review-result="row.item.review_result"
+            :attention="row.item.attention"
+          />
         </span>
         <span>
           <button
-            v-if="child.sessions.length"
+            v-if="row.item.sessions.length"
             class="ct-link mono"
-            :title="`跳转到会话 ${child.sessions[0].session_id}`"
-            @click.stop="emit('openSession', child.sessions[0].session_id)"
+            :title="`跳转到会话 ${row.item.sessions[0].session_id}`"
+            @click.stop="emit('openSession', row.item.sessions[0].session_id)"
           >
-            {{ child.sessions[0].role }}
+            {{ row.item.sessions[0].role }}
           </button>
           <span v-else class="ct-dim">-</span>
         </span>
         <span class="ct-actions">
-          <template v-if="canReorder && child.status === 'ASN'">
-            <button class="ct-btn" title="上移" :disabled="busy" @click.stop="emit('reorder', child, -1)">↑</button>
-            <button class="ct-btn" title="下移" :disabled="busy" @click.stop="emit('reorder', child, 1)">↓</button>
-            <button class="ct-btn" title="移动到其它父 WI" :disabled="busy" @click.stop="emit('move', child)">
+          <template v-if="canReorder && row.item.status === 'ASN'">
+            <button class="ct-btn" title="上移" :disabled="busy || i === 0" @click.stop="moveRow(i, -1)">↑</button>
+            <button
+              class="ct-btn"
+              title="下移"
+              :disabled="busy || i === live.length - 1"
+              @click.stop="moveRow(i, 1)"
+            >
+              ↓
+            </button>
+            <button class="ct-btn" title="移动到其它父 WI" :disabled="busy" @click.stop="emit('move', row.item)">
               移动
             </button>
           </template>
@@ -71,7 +107,7 @@
 
       <!-- being added: one row per new atomic task -->
       <div v-for="(row, i) in rows" :key="`new-${i}`" class="ct-row">
-        <template v-if="live">
+        <template v-if="isLive">
           <input v-model="row.seq" class="input small mono" placeholder="自动" @input="touch" />
           <input
             v-model="row.name"
@@ -147,13 +183,14 @@
       <span v-if="errors.length" class="ct-errors">{{ errors[0] }}</span>
       <span v-else-if="summary" class="ct-summary">{{ summary }}</span>
       <span class="ct-gap"></span>
+      <button v-if="dirty" class="ct-reset" :disabled="busy" @click="reset">撤销修改</button>
       <button
-        v-if="actionLabel"
+        v-if="saveLabel"
         class="ct-submit"
-        :disabled="busy || !rows.length || errors.length > 0"
-        @click="emit('submit')"
+        :disabled="busy || !dirty || errors.length > 0"
+        @click="emit('save', payload())"
       >
-        {{ actionLabel }}{{ rows.length ? ` ${rows.length} 项` : '' }}
+        {{ saveLabel }}
       </button>
     </div>
 
@@ -166,22 +203,31 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { WbsItem } from '../../types'
 import WbsStatusBadge from './WbsStatusBadge.vue'
 import { emptyChildRow, type ChildRow } from './childRows'
 
+/** A child row being edited locally; nothing is written until 保存. */
+interface LiveRow {
+  item: WbsItem
+  name: string
+  description: string
+  role: string
+  touched: boolean
+}
+
 const props = withDefaults(
   defineProps<{
-    /** Rows still being written (v-model). */
+    /** New rows still being written (v-model). */
     modelValue: ChildRow[]
-    /** Children that already exist; they are listed above the drafts. */
+    /** Children that already exist; edits stay local until 保存. */
     existing?: WbsItem[]
     busy?: boolean
     title?: string
     canReorder?: boolean
-    /** When set, the footer shows this submit button (append mode). */
-    actionLabel?: string
+    /** When set, the footer shows a 保存 button that writes the whole table. */
+    saveLabel?: string
     /** When set, the footer shows a button that opens the full create dialog. */
     detailedLabel?: string
   }>(),
@@ -190,7 +236,7 @@ const props = withDefaults(
     busy: false,
     title: '子 WI',
     canReorder: true,
-    actionLabel: '',
+    saveLabel: '',
     detailedLabel: '',
   },
 )
@@ -199,14 +245,44 @@ const emit = defineEmits<{
   (e: 'update:modelValue', rows: ChildRow[]): void
   (e: 'select', wi: number): void
   (e: 'openSession', sessionId: string): void
-  (e: 'reorder', child: WbsItem, dir: -1 | 1): void
   (e: 'move', child: WbsItem): void
-  (e: 'submit'): void
+  (e: 'save', items: Record<string, unknown>[]): void
   (e: 'addDetailed'): void
 }>()
 
 const rows = computed(() => props.modelValue)
-const live = computed(() => props.existing.length > 0)
+const isLive = computed(() => props.existing.length > 0)
+
+const live = ref<LiveRow[]>([])
+
+function seed(row: WbsItem): LiveRow {
+  return {
+    item: row,
+    name: row.name,
+    description: row.description ?? '',
+    role: row.role ?? '',
+    touched: false,
+  }
+}
+
+// Keep the local copy in sync with the server, but never overwrite edits the
+// user has not saved yet: only rows we do not know about get added.
+watch(
+  () => props.existing,
+  (items) => {
+    const known = new Map(live.value.map((row) => [row.item.wi_number, row]))
+    const next: LiveRow[] = items.map((item) => {
+      const existing = known.get(item.wi_number)
+      if (!existing) return seed(item)
+      existing.item = item
+      return existing
+    })
+    // A row removed elsewhere disappears; rows the user just added stay.
+    live.value = next.filter((row) => items.some((i) => i.wi_number === row.item.wi_number))
+    if (!live.value.length) live.value = items.map(seed)
+  },
+  { immediate: true },
+)
 
 const anyReview = computed(
   () => props.existing.some((c) => c.is_review_wi) || rows.value.some((row) => row.review),
@@ -214,30 +290,47 @@ const anyReview = computed(
 
 const errors = computed(() => {
   const out: string[] = []
-  rows.value.forEach((row, i) => {
+  live.value.forEach((row, i) => {
     if (!row.name.trim()) out.push(`第 ${i + 1} 行缺少名称`)
+  })
+  rows.value.forEach((row, i) => {
+    if (!row.name.trim()) out.push(`新子任务第 ${i + 1} 行缺少名称`)
     const seq = row.seq.trim()
-    if (seq && !(Number(seq) > 0)) out.push(`第 ${i + 1} 行的序号必须是正数`)
+    if (seq && !(Number(seq) > 0)) out.push(`新子任务第 ${i + 1} 行的序号必须是正数`)
   })
   return out
 })
 
 const summary = computed(() => {
-  const count = props.existing.length + rows.value.length
+  const count = live.value.length + rows.value.length
   if (!count) return ''
   const humans =
-    props.existing.filter((c) => !c.role || c.role === 'user').length +
+    live.value.filter((row) => !row.role.trim() || row.role.trim() === 'user').length +
     rows.value.filter((row) => !row.role.trim() || row.role.trim() === 'user').length
   const parts = [`${count} 个子任务`]
   if (humans) parts.push(`${humans} 个由你完成`)
   if (anyReview.value) parts.push('含评审节点')
+  const added = rows.value.length
+  if (added) parts.push(`新增 ${added} 个`)
   return parts.join(' · ')
 })
 
-function oneLine(text: string, limit = 60): string {
-  const flat = (text || '').replace(/\s+/g, ' ').trim()
-  if (!flat) return '-'
-  return flat.length <= limit ? flat : `${flat.slice(0, limit)}…`
+/** Anything typed, added or reordered since the last save. */
+const dirty = computed(() => {
+  if (rows.value.length) return true
+  if (!props.existing.length) return false
+  const order = props.existing.map((item) => item.wi_number).join(',')
+  if (live.value.map((row) => row.item.wi_number).join(',') !== order) return true
+  return live.value.some(
+    (row) =>
+      row.name !== row.item.name ||
+      row.description !== (row.item.description ?? '') ||
+      row.role !== (row.item.role ?? ''),
+  )
+})
+
+function roleEditable(item: WbsItem): boolean {
+  return item.is_atomic && item.status === 'ASN'
 }
 
 function emitRows(next: ChildRow[]) {
@@ -255,6 +348,43 @@ function remove(index: number) {
 function touch() {
   // v-model mutates the objects in place; re-emit so the parent re-renders
   emitRows([...rows.value])
+}
+
+function touchLive(row: LiveRow) {
+  row.touched = true
+}
+
+function moveRow(index: number, dir: -1 | 1) {
+  const next = [...live.value]
+  const target = index + dir
+  if (target < 0 || target >= next.length) return
+  ;[next[index], next[target]] = [next[target], next[index]]
+  live.value = next
+}
+
+function reset() {
+  live.value = props.existing.map(seed)
+  emitRows([])
+}
+
+/** The whole child list, in the order shown -- one request carries all of it. */
+function payload(): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = live.value.map((row) => ({
+    wi: row.item.wi_number,
+    name: row.name.trim(),
+    description: row.description.trim(),
+    ...(roleEditable(row.item) ? { role: row.role.trim() || 'user' } : {}),
+  }))
+  for (const row of rows.value) {
+    out.push({
+      name: row.name.trim(),
+      description: row.description.trim(),
+      role: row.role.trim() || 'user',
+      seq: row.seq.trim() ? Number(row.seq) : null,
+      review: row.review,
+    })
+  }
+  return out
 }
 
 defineExpose({ errors })
@@ -288,6 +418,13 @@ defineExpose({ errors })
   font-size: 11px;
   color: var(--accent-soft);
 }
+.ct-dirty {
+  font-size: 10px;
+  color: var(--amber);
+  background: var(--chip-amber-bg);
+  padding: 1px 6px;
+  border-radius: 2px;
+}
 .ct-grid {
   display: flex;
   flex-direction: column;
@@ -300,7 +437,7 @@ defineExpose({ errors })
   align-items: center;
 }
 .ct-grid.live .ct-row {
-  grid-template-columns: 56px minmax(0, 1fr) minmax(0, 1.2fr) 84px 34px 64px 52px 78px;
+  grid-template-columns: 56px minmax(0, 0.9fr) minmax(0, 1.2fr) 84px 34px 64px 52px 78px;
 }
 .ct-row.ct-labels span {
   font-size: 11px;
@@ -310,19 +447,13 @@ defineExpose({ errors })
   text-align: center;
 }
 .ct-row.live-row {
-  cursor: pointer;
+  cursor: default;
   font-size: 12px;
-  padding: 2px 0;
+  padding: 1px 0;
   border-radius: 4px;
 }
-.ct-row.live-row:hover {
-  background: var(--bg-widget);
-}
-.ct-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-bright);
+.ct-row.live-row.touched {
+  background: color-mix(in srgb, var(--amber) 8%, transparent);
 }
 .ct-dim {
   color: var(--text-ghost);
@@ -422,6 +553,19 @@ defineExpose({ errors })
 }
 .ct-gap {
   flex: 1;
+}
+.ct-reset {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.ct-reset:hover:not(:disabled) {
+  color: var(--text-bright);
 }
 .ct-submit {
   background: var(--accent, #2f6feb);
