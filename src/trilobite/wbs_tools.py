@@ -510,6 +510,21 @@ def _text_list(rows: list[dict], show_parent: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _clip(text: str, limit: int = 1200) -> str:
+    """A description is the actual task brief -- show it, but bound the output."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + " …"
+
+
+def _one_line(text: Any, limit: int = 120) -> str:
+    text = " ".join(str(text or "").split())
+    if not text:
+        return ""
+    return text if len(text) <= limit else text[:limit].rstrip() + " …"
+
+
 def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
     store = ctx.store
     if args.get("wi") is None and ctx.current_wi:
@@ -533,6 +548,9 @@ def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[s
     project = store.project_of(wi)
     if project:
         lines.append(f"project: {project.get('name')}")
+    if row.get("description"):
+        lines.append("description:")
+        lines.extend(f"  {line}" for line in _clip(row["description"]).split("\n"))
     if row["children"]:
         lines.append("children:")
         for child in row["children"]:
@@ -544,6 +562,9 @@ def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[s
                 f"  {child['sequence_num']:>4} {format_wi(child['wi_number'])} "
                 f"{child['status']} {badge}{marker}  {child['name']}"
             )
+            summary = _one_line(child.get("description"))
+            if summary:
+                lines.append(f"       {summary}")
         groups: dict[int, list[str]] = {}
         for child in row["children"]:
             if (child.get("lane_effective") or child["role"]) != child["role"]:

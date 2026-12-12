@@ -663,7 +663,7 @@ def _get_or_create_agent(name: str) -> Agent:
         wbs_role=wbs_role,
         wbs_lane=info.get("wbs_lane"),
         wbs_owner_wi=info.get("wbs_owner_wi"),
-        wbs_service=wbs_scheduler if wbs_role else None,
+        wbs_service=wbs_scheduler,
         limiter=limiter,
     )
     agent.set_additional_dirs(info.get("additional_dirs", []))
