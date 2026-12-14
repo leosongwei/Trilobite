@@ -10,6 +10,8 @@ export interface Filter {
 
 export const STATUSES = ['ASN', 'WRK', 'CLS', 'CAN'] as const
 
+export const FILTER_TYPES: FilterType[] = ['name', 'status', 'role', 'project']
+
 export const FILTER_LABELS: Record<FilterType, string> = {
   name: 'name contains',
   status: 'status',

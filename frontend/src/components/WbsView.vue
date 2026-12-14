@@ -54,35 +54,59 @@
     <div class="wbs-main">
       <div class="wbs-left">
         <div class="filters">
-          <span v-for="(f, i) in filters" :key="i" class="chip">
-            <span class="chip-label">{{ chipLabel(f) }}</span>
-            <button class="chip-x" title="Remove" @click="removeFilter(i)"><span class="ms ms-close"></span></button>
-          </span>
-          <button class="chip-add" title="Add filter" @click="addOpen = !addOpen">
-            <span class="ms ms-add"></span>
-          </button>
-          <div v-if="addOpen" class="add-panel">
-            <select v-model="newType" class="select small">
-              <option value="name">Name contains</option>
-              <option value="status">Status</option>
-              <option value="role">Role</option>
-              <option value="project">Project</option>
-            </select>
-            <select v-if="newType === 'status'" v-model="newValue" class="select small">
-              <option v-for="s in STATUSES" :key="s" :value="s">{{ s }}</option>
-            </select>
-            <select v-else-if="newType === 'project'" v-model="newValue" class="select small">
-              <option v-for="p in state.wbs.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
-            <input v-else v-model="newValue" class="input small" placeholder="Value" @keyup.enter="addFilter" />
-            <label class="neg" title="Invert: keep the items that do not match">
-              <input v-model="newNegate" type="checkbox" />
-              Not
-            </label>
-            <button class="btn primary" :disabled="!newValue.trim()" @click="addFilter">Add</button>
-            <button class="btn" @click="addOpen = false">Cancel</button>
+          <div class="filter-row presets-row">
+            <span class="row-label">presets:</span>
+            <span v-for="(preset, pi) in presets" :key="pi" class="preset">
+              <span class="bracket">[</span>
+              <span v-for="(f, fi) in preset" :key="fi" class="chip chip-preset">{{ chipLabel(f) }}</span>
+              <button
+                class="preset-act"
+                title="Apply this preset (replaces the current filter group)"
+                @click="applyPreset(pi)"
+              >✅</button>
+              <button class="preset-act" title="Delete this preset" @click="deletePreset(pi)">❌</button>
+              <span class="bracket">]</span>
+            </span>
           </div>
-          <span class="count">{{ filtered.length }} / {{ state.wbs.items.length }}</span>
+          <div class="filter-row">
+            <span v-for="(f, i) in filters" :key="i" class="chip">
+              <span class="chip-label">{{ chipLabel(f) }}</span>
+              <button class="chip-x" title="Remove" @click="removeFilter(i)"><span class="ms ms-close"></span></button>
+            </span>
+            <button class="chip-add" title="Add filter" @click="addOpen = !addOpen">
+              <span class="ms ms-add"></span>
+            </button>
+            <div v-if="addOpen" class="add-panel">
+              <select v-model="newType" class="select small">
+                <option value="name">Name contains</option>
+                <option value="status">Status</option>
+                <option value="role">Role</option>
+                <option value="project">Project</option>
+              </select>
+              <select v-if="newType === 'status'" v-model="newValue" class="select small">
+                <option v-for="s in STATUSES" :key="s" :value="s">{{ s }}</option>
+              </select>
+              <select v-else-if="newType === 'project'" v-model="newValue" class="select small">
+                <option v-for="p in state.wbs.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
+              </select>
+              <input v-else v-model="newValue" class="input small" placeholder="Value" @keyup.enter="addFilter" />
+              <label class="neg" title="Invert: keep the items that do not match">
+                <input v-model="newNegate" type="checkbox" />
+                Not
+              </label>
+              <button class="btn primary" :disabled="!newValue.trim()" @click="addFilter">Add</button>
+              <button class="btn" @click="addOpen = false">Cancel</button>
+            </div>
+            <span class="count">{{ filtered.length }} / {{ state.wbs.items.length }}</span>
+            <button
+              class="btn save-preset"
+              :disabled="!filters.length || presetSaved"
+              :title="presetSaved ? 'This filter group is already a preset' : 'Save the current filter group as a preset'"
+              @click="savePreset"
+            >
+              Save preset
+            </button>
+          </div>
         </div>
 
         <div v-if="state.wbs.loading && !state.wbs.items.length" class="wbs-loading">loading&#8230;</div>
@@ -146,6 +170,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useStore } from '../store'
+import { getWbsFilters, setWbsFilters, type WbsListFilter } from '../api'
 import type { WbsItem } from '../types'
 import WbsTableView from './wbs/WbsTableView.vue'
 import WbsTreeView from './wbs/WbsTreeView.vue'
@@ -153,6 +178,7 @@ import WbsTodoPanel from './wbs/WbsTodoPanel.vue'
 import WbsDetailDrawer from './wbs/WbsDetailDrawer.vue'
 import WbsItemDialog from './wbs/WbsItemDialog.vue'
 import {
+  FILTER_TYPES,
   filterLabel,
   matchesFilters,
   STATUSES,
@@ -173,25 +199,20 @@ const {
   retryWbsItem,
 } = useStore()
 
-const FILTER_KEY = 'trilobite.wbs.filters'
 const TAB_KEY = 'trilobite.wbs.tab'
 
-function loadFilters(): Filter[] {
-  try {
-    const raw = localStorage.getItem(FILTER_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return (parsed as Filter[]).filter(
-      (f): f is Filter =>
+/** Keep only well-formed conditions; anything else the server sent is dropped. */
+function normalizeFilters(raw: unknown): Filter[] {
+  if (!Array.isArray(raw)) return []
+  return (raw as WbsListFilter[])
+    .filter(
+      (f): f is WbsListFilter =>
         !!f &&
         typeof f === 'object' &&
-        typeof f.type === 'string' &&
-        typeof f.value === 'string',
-    ).map((f) => ({ type: f.type, value: f.value, negate: f.negate === true }))
-  } catch {
-    return []
-  }
+        typeof f.value === 'string' &&
+        FILTER_TYPES.includes(f.type as FilterType),
+    )
+    .map((f) => ({ type: f.type as FilterType, value: f.value, negate: f.negate === true }))
 }
 
 function loadTab(): 'table' | 'tree' {
@@ -199,7 +220,8 @@ function loadTab(): 'table' | 'tree' {
 }
 
 const tab = ref<'table' | 'tree'>(loadTab())
-const filters = ref<Filter[]>(loadFilters())
+const filters = ref<Filter[]>([])
+const presets = ref<Filter[][]>([])
 const projectFilter = ref<string | null>(null)
 const addOpen = ref(false)
 const newType = ref<FilterType>('name')
@@ -212,11 +234,35 @@ const busy = ref(false)
 const healthDismissed = ref(false)
 const lastSync = ref('—')
 
-watch(
-  filters,
-  (f) => localStorage.setItem(FILTER_KEY, JSON.stringify(f)),
-  { deep: true },
-)
+// The active group and the presets live in the wbs db, so every browser tab
+// and every restart starts from the same list.
+let savedSnapshot = ''
+
+function filtersSnapshot(): string {
+  return JSON.stringify({ active: filters.value, presets: presets.value })
+}
+
+async function loadFiltersFromDb() {
+  try {
+    const saved = await getWbsFilters()
+    filters.value = normalizeFilters(saved.active)
+    presets.value = (saved.presets ?? []).map(normalizeFilters)
+  } catch {
+    // The panel still works without saved filters.
+  }
+  savedSnapshot = filtersSnapshot()
+}
+
+function persistFilters() {
+  const snap = filtersSnapshot()
+  if (snap === savedSnapshot) return
+  savedSnapshot = snap
+  void setWbsFilters({ active: filters.value, presets: presets.value }).catch(() => {
+    savedSnapshot = '' // let the next change retry
+  })
+}
+
+watch([filters, presets], persistFilters, { deep: true })
 
 function setTab(next: 'table' | 'tree') {
   tab.value = next
@@ -247,6 +293,7 @@ watch(
 
 onMounted(() => {
   void loadWbs()
+  void loadFiltersFromDb()
 })
 
 const auto = computed(() => state.wbs.state?.auto_sessions ?? { running: 0, limit: 0, queued: 0 })
@@ -285,6 +332,23 @@ function addFilter() {
 
 function removeFilter(index: number) {
   filters.value = filters.value.filter((_, i) => i !== index)
+}
+
+const presetSaved = computed(() =>
+  presets.value.some((p) => JSON.stringify(p) === JSON.stringify(filters.value)),
+)
+
+function applyPreset(index: number) {
+  filters.value = presets.value[index].map((f) => ({ ...f }))
+}
+
+function deletePreset(index: number) {
+  presets.value = presets.value.filter((_, i) => i !== index)
+}
+
+function savePreset() {
+  if (!filters.value.length || presetSaved.value) return
+  presets.value = [...presets.value, filters.value.map((f) => ({ ...f }))]
 }
 
 async function reload() {
@@ -578,13 +642,50 @@ function reject(wi: number) {
 }
 .filters {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 4px;
   padding: 5px 10px;
   border-bottom: 1px solid var(--border-faint);
   background: var(--bg-panel);
-  flex-wrap: wrap;
   flex-shrink: 0;
+}
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.row-label {
+  font-size: 10px;
+  color: var(--text-ghost);
+  letter-spacing: 0.04em;
+}
+.preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.bracket {
+  font-size: 11px;
+  color: var(--text-ghost);
+}
+.preset-act {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 1px;
+  opacity: 0.7;
+}
+.preset-act:hover {
+  opacity: 1;
+}
+.chip.chip-preset {
+  background: var(--bg-inset);
+  color: var(--text-muted);
+  padding: 1px 8px;
 }
 .chip {
   display: inline-flex;

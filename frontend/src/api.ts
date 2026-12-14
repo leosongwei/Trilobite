@@ -433,6 +433,27 @@ export async function setWbsScheduler(enabled: boolean): Promise<void> {
   await wbsRequest('/api/wbs/scheduler', wbsJson('POST', { enabled }))
 }
 
+/** One condition of the WorkItems list filter; `type` is checked server-side. */
+export interface WbsListFilter {
+  type: string
+  value: string
+  negate: boolean
+}
+
+/** The filter group currently in use plus the saved presets. */
+export interface WbsFilterState {
+  active: WbsListFilter[]
+  presets: WbsListFilter[][]
+}
+
+export function getWbsFilters(): Promise<WbsFilterState> {
+  return wbsRequest('/api/wbs/filters')
+}
+
+export function setWbsFilters(body: WbsFilterState): Promise<WbsFilterState> {
+  return wbsRequest('/api/wbs/filters', wbsJson('PUT', body))
+}
+
 export interface WbsItemFilter {
   name?: string
   /** One status or several comma-separated ('ASN,WRK'). */
