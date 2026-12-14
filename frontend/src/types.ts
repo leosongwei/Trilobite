@@ -230,7 +230,8 @@ export interface WbsItem {
   wi_number: number
   display: string
   parent_wi: number | null
-  sequence_num: number
+  /** Only children of a WI are ordered; top-level WIs carry no sequence. */
+  sequence_num: number | null
   name: string
   description: string
   role: string | null

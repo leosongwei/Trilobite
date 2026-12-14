@@ -134,7 +134,10 @@ COMMANDS: dict[str, Command] = {
             ("notes", "bool", "also show the notes timeline"),
             ("depth", "int", "how many levels of children to expand (default 1)"),
         ],
-        notes=["also prints `next free sequence` — use it instead of guessing"],
+        notes=[
+            "also prints `next free sequence` for a child task list — use it instead of guessing "
+            "(top-level WIs have no sequence number at all)"
+        ],
         examples=['{cmd:"get", args:{wi:423}}', '{cmd:"get", args:["WI00423"]}'],
     ),
     "list": Command(
@@ -160,8 +163,8 @@ COMMANDS: dict[str, Command] = {
         positional=["items"],
         args=[
             ("parent", "int", "parent WI (omit → top-level tree)"),
-            ("place", "str", '"end" (default) | "before" | "after"'),
-            ("anchor", "int", "sibling WI used by place=before/after"),
+            ("place", "str", '"end" (default) | "before" | "after" (under a parent WI)'),
+            ("anchor", "int", "sibling WI used by place=before/after (under a parent WI)"),
             ("project", "str", "project id / unique prefix / name — top-level only"),
             ("dry_run", "bool", "preview the sequence numbers, nothing is written"),
             (
@@ -175,8 +178,12 @@ COMMANDS: dict[str, Command] = {
             "a node with children is not executable and must not carry role/review",
             'a leaf with no role is a human task (role "user" is implied)', 
             "the scheduler is running: a created role item starts as soon as its turn comes",
-            'unless the user said to go ahead, make the first item a role="user" gate '
-            '("confirm workitems") so nothing runs before they look',
+            "top-level WIs have no seq: they are independent of each other and every one of "
+            "them is runnable right away (seq/place/anchor only apply under a parent WI)",
+            'unless the user said to go ahead, gate the work with a role="user" item '
+            '("confirm workitems") that comes first among its siblings — at the top level '
+            "that means a root node whose FIRST CHILD is the gate, since top-level items "
+            "do not wait for each other",
             "same lane + same parent ⇒ same session, run in sequence order",
             "same seq + different lane ⇒ separate sessions, run at the same time",
             "a lane belongs to exactly one role under a parent (lane is a channel inside a role)",
@@ -185,9 +192,10 @@ COMMANDS: dict[str, Command] = {
         ],
         examples=[
             '{cmd:"create", args:{items:[\n'
-            '   {name:"confirm workitems", description:"this will touch a/b/c and run 3 tasks", role:"user"},\n'
-            '   {name:"implement feature aaa", role:"builder"},\n'
-            '   {name:"run tests and report", role:"reviewer", review:true}]}}',
+            '   {name:"implement feature aaa", role:"builder", children:[\n'
+            '       {name:"confirm workitems", description:"this will touch a/b/c", role:"user"},\n'
+            '       {name:"implement the feature", role:"builder"},\n'
+            '       {name:"run tests and report", role:"reviewer", review:true}]}]}}',
             '{cmd:"create", args:{parent:1000, place:"end", dry_run:true, items:[\n'
             '   {name:"review the first three phases", role:"user", review:true},\n'
             '   {name:"implement feature aaa", role:"builder"}]}}',
@@ -208,7 +216,12 @@ COMMANDS: dict[str, Command] = {
             ("desc", "str", "new description"),
             ("role", "str", "new role (atomic items only)"),
             ("lane", "str", "new lane (empty string clears it back to the role)"),
-            ("seq", "int", "new sequence number (siblings renumber when needed)"),
+            (
+                "seq",
+                "int",
+                "new sequence number under its parent (siblings renumber when needed; "
+                "top-level WIs have no seq)",
+            ),
             ("project", "str", "project for a top-level WI (children follow)"),
             ("review", "bool", "true = this atomic WI is closed by pass/reject, false = plain task"),
             (
@@ -224,6 +237,7 @@ COMMANDS: dict[str, Command] = {
         notes=[
             "role/lane/move_to need an ASN item; name, description, seq, project and "
             "review can change at any status",
+            "top-level WIs are not ordered: seq only applies to children of a WI",
             "depends_on is a DAG on top of the tree: a WI runs only after every listed WI is closed",
             "a dependency that would close a cycle is rejected",
         ],
@@ -504,6 +518,12 @@ def _dispatch(ctx: ToolContext, cmd: Any, args: Any = None) -> dict[str, Any]:
     return handler(ctx, command, normalized)
 
 
+def _seq(row: dict) -> str:
+    """The sequence column of a text listing (top-level items have none)."""
+    seq = row.get("sequence_num")
+    return f"{seq:>4}" if seq is not None else "   -"
+
+
 def _text_list(rows: list[dict], show_parent: bool = False) -> str:
     if not rows:
         return ""
@@ -516,7 +536,7 @@ def _text_list(rows: list[dict], show_parent: bool = False) -> str:
             format_wi(row["wi_number"]),
             row["status"],
             f"{badge:<10}",
-            f"{row['sequence_num']:>4}",
+            _seq(row),
             row["name"],
         ]
         if show_parent:
@@ -553,7 +573,7 @@ def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[s
         f"{row['display']} {row['name']}  [{row['status']}]  role: {row['role'] or '-'}"
         f"  lane: {row['lane_effective'] or '-'}  atomic: {'yes' if row['is_atomic'] else 'no'}"
     )
-    if row["is_atomic"]:
+    if row["is_atomic"] and row["parent_wi"] is not None:
         head += f"   next free sequence: {store.last_sequence(row['parent_wi']) + 100}"
     if row.get("attention"):
         head += f"   attention: {row['attention']}"
@@ -679,11 +699,10 @@ def _cmd_create(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dic
     if result.get("dry_run"):
         return {"result": _describe_plan(store, result)}
     created = result["created"]
-    seqs = result.get("sequence") or []
     lines = [
         f"Created {format_wi(created[0])}…{format_wi(created[-1])} ({len(created)} items)."
     ]
-    plan = _group_summary(store, created, seqs)
+    plan = _group_summary(store, created)
     if plan:
         lines.append(plan)
     if result.get("renumbered"):
@@ -692,14 +711,19 @@ def _cmd_create(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dic
     return {"result": "\n".join(lines)}
 
 
-def _group_summary(store: WorkItemStore, created: list[int], seqs: list[int]) -> str:
+def _seq_key(seq: int | None) -> tuple[bool, int]:
+    """Sort key for a sequence number that may be missing (top level)."""
+    return (seq is not None, seq or 0)
+
+
+def _group_summary(store: WorkItemStore, created: list[int]) -> str:
     rows = [store.get(wi) for wi in created]
     rows = [r for r in rows if r]
-    groups: dict[int, list[dict]] = {}
+    groups: dict[int | None, list[dict]] = {}
     for row in rows:
         groups.setdefault(row["sequence_num"], []).append(row)
     parts = []
-    for seq, members in sorted(groups.items()):
+    for seq, members in sorted(groups.items(), key=lambda item: _seq_key(item[0])):
         described = ", ".join(
             f"{format_wi(m['wi_number'])} "
             f"{m['name']} ({m['role'] or '-'}"
@@ -708,7 +732,9 @@ def _group_summary(store: WorkItemStore, created: list[int], seqs: list[int]) ->
             + ")"
             for m in members
         )
-        if len(members) > 1:
+        if seq is None:
+            parts.append(f"top level, no seq (each runs as soon as a lane is free): {described}")
+        elif len(members) > 1:
             parts.append(
                 f"seq {seq} in parallel: {described} ({len(members)} sessions will start together)"
             )
@@ -725,14 +751,20 @@ def _describe_plan(store: WorkItemStore, result: dict) -> str:
     for node in planned:
         extra = f", lane {node['lane']}" if node["lane"] else ""
         review = ", review" if node["is_review_wi"] else ""
-        parts.append(
-            f"{node['sequence_num']} {node['name']} ({node['role'] or '-'}{extra}{review})"
-        )
-    groups: dict[int, int] = {}
+        seq = node["sequence_num"]
+        prefix = f"{seq} " if seq is not None else ""
+        parts.append(f"{prefix}{node['name']} ({node['role'] or '-'}{extra}{review})")
+    groups: dict[int | None, int] = {}
     for node in planned:
         groups[node["sequence_num"]] = groups.get(node["sequence_num"], 0) + 1
-    parallel = [f"seq {seq} ×{count}" for seq, count in sorted(groups.items()) if count > 1]
+    parallel = [
+        f"seq {seq} ×{count}"
+        for seq, count in sorted(groups.items(), key=lambda item: _seq_key(item[0]))
+        if seq is not None and count > 1
+    ]
     text = f'Dry run (nothing written): {where} → ' + ", ".join(parts) + "."
+    if None in groups:
+        text += " Top-level items are unordered: each one is runnable right away."
     if parallel:
         text += " Parallel: " + ", ".join(parallel) + " (these start together)."
     if result.get("renumber"):

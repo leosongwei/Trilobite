@@ -52,7 +52,7 @@
           </td>
           <td class="col-seq mono">
             <span v-if="item.parallel_peers.length" class="parallel-mark" title="Runs in parallel with the same seq">∥</span>
-            {{ item.sequence_num }}
+            {{ item.sequence_num ?? '-' }}
           </td>
           <td class="col-project">{{ item.project_name || '-' }}</td>
           <td class="col-session">
@@ -159,7 +159,8 @@ const sorted = computed<WbsItem[]>(() => {
   rows.sort((a, b) => {
     let cmp = 0
     if (sortKey.value === 'status') cmp = a.status.localeCompare(b.status)
-    else cmp = a[sortKey.value] - b[sortKey.value]
+    // Top-level items carry no sequence number: they sort as the first grade.
+    else cmp = (a[sortKey.value] ?? 0) - (b[sortKey.value] ?? 0)
     // wi_number keeps the order total (parallel peers share a sequence_num).
     return cmp * dir || b.wi_number - a.wi_number
   })

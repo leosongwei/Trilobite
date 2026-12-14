@@ -333,7 +333,7 @@ function startCell(row: LiveRow, field: Field) {
 }
 
 function seqDirty(row: LiveRow): boolean {
-  return row.seq.trim() !== String(row.item.sequence_num)
+  return row.seq.trim() !== String(row.item.sequence_num ?? '')
 }
 
 function startSeqCell(row: LiveRow) {
@@ -348,7 +348,7 @@ function placeBySeq(row: LiveRow) {
   const rest = live.value.filter((other) => other !== row)
   const grade = Number(row.seq)
   const index = rest.findIndex(
-    (other) => (seqDirty(other) ? Number(other.seq) : other.item.sequence_num) > grade,
+    (other) => (seqDirty(other) ? Number(other.seq) : other.item.sequence_num ?? 0) > grade,
   )
   rest.splice(index === -1 ? rest.length : index, 0, row)
   live.value = rest
@@ -365,7 +365,10 @@ function confirmCell() {
     const row = findRow(target.wi)
     if (row && target.field === 'seq') {
       // An empty or non-positive grade falls back to the number on the server.
-      row.seq = Number(temp.value) > 0 ? String(Math.round(Number(temp.value))) : String(row.item.sequence_num)
+      row.seq =
+        Number(temp.value) > 0
+          ? String(Math.round(Number(temp.value)))
+          : String(row.item.sequence_num ?? '')
       if (seqDirty(row)) placeBySeq(row)
     } else if (row) {
       row[target.field] = temp.value
@@ -386,7 +389,7 @@ function seed(row: WbsItem): LiveRow {
     name: row.name,
     description: row.description ?? '',
     role: row.role ?? '',
-    seq: String(row.sequence_num),
+    seq: String(row.sequence_num ?? ''),
     touched: false,
   }
 }

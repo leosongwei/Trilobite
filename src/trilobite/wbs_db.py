@@ -25,7 +25,7 @@ from src.trilobite.config import get_config_dir
 
 _log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DB_FILENAME = "wbs.db"
 BACKUP_SLOTS = 3
 
@@ -115,7 +115,61 @@ CREATE TABLE IF NOT EXISTS wi_deps (
 CREATE INDEX IF NOT EXISTS idx_deps_requires ON wi_deps(requires_wi);
 """
 
-MIGRATIONS: dict[int, str] = {1: SCHEMA_V1, 2: SCHEMA_V2}
+# v3: only the children of a WI are ordered, so ``sequence_num`` becomes
+# nullable -- top-level items carry none. SQLite cannot relax a NOT NULL, so the
+# table is rebuilt (migrate() switches foreign keys off for it, otherwise the
+# DROP would cascade into wi_notes / wi_deps / wi_lane_sessions).
+SCHEMA_V3 = """
+CREATE TABLE work_items_v3 (
+  wi_number     INTEGER PRIMARY KEY AUTOINCREMENT,
+  parent_wi     INTEGER REFERENCES work_items(wi_number) ON DELETE CASCADE,
+  sequence_num  INTEGER,
+  name          TEXT    NOT NULL,
+  description   TEXT    NOT NULL DEFAULT '',
+  role          TEXT,
+  lane          TEXT,
+  status        TEXT    NOT NULL DEFAULT 'ASN'
+                CHECK (status IN ('ASN','WRK','CAN','CLS')),
+  is_review_wi  INTEGER NOT NULL DEFAULT 0 CHECK (is_review_wi IN (0,1)),
+  review_result TEXT    CHECK (review_result IN ('passed','rejected')),
+  project_id    TEXT,
+  work_dir      TEXT,
+  iteration     INTEGER NOT NULL DEFAULT 0,
+  iteration_of  INTEGER REFERENCES work_items(wi_number),
+  attention     TEXT,
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  last_error    TEXT,
+  create_time   REAL    NOT NULL,
+  start_time    REAL,
+  complete_time REAL,
+  updated_at    REAL    NOT NULL
+);
+
+INSERT INTO work_items_v3
+  (wi_number, parent_wi, sequence_num, name, description, role, lane, status,
+   is_review_wi, review_result, project_id, work_dir, iteration, iteration_of,
+   attention, attempts, last_error, create_time, start_time, complete_time, updated_at)
+SELECT
+   wi_number, parent_wi,
+   CASE WHEN parent_wi IS NULL THEN NULL ELSE sequence_num END,
+   name, description, role, lane, status, is_review_wi, review_result, project_id,
+   work_dir, iteration, iteration_of, attention, attempts, last_error, create_time,
+   start_time, complete_time, updated_at
+FROM work_items;
+
+DROP TABLE work_items;
+ALTER TABLE work_items_v3 RENAME TO work_items;
+
+CREATE INDEX idx_wi_tree      ON work_items(parent_wi, sequence_num, wi_number);
+CREATE INDEX idx_wi_status    ON work_items(status);
+CREATE INDEX idx_wi_project   ON work_items(project_id);
+CREATE INDEX idx_wi_attention ON work_items(attention) WHERE attention IS NOT NULL;
+"""
+
+MIGRATIONS: dict[int, str] = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3}
+
+#: Migrations that rebuild a table: they need foreign keys off (see migrate()).
+REBUILD_MIGRATIONS = frozenset({3})
 
 #: Business defaults written once when the meta table is created.
 META_DEFAULTS = {"scheduler_enabled": "1", "version_counter": "0"}
@@ -214,6 +268,11 @@ class WbsDatabase:
         conn = self.conn
         for version in range(current + 1, SCHEMA_VERSION + 1):
             script = MIGRATIONS[version]
+            rebuild = version in REBUILD_MIGRATIONS
+            if rebuild:
+                # Foreign keys are a no-op inside a transaction, so switch them
+                # off first: dropping a table would otherwise cascade.
+                conn.execute("PRAGMA foreign_keys = OFF")
             conn.execute("BEGIN IMMEDIATE")
             try:
                 for stmt in _split_sql(script):
@@ -222,11 +281,21 @@ class WbsDatabase:
                     conn.execute(
                         "INSERT OR IGNORE INTO wbs_meta(key, value) VALUES (?, ?)", (key, value)
                     )
+                if rebuild:
+                    dangling = conn.execute("PRAGMA foreign_key_check").fetchall()
+                    if dangling:
+                        raise RuntimeError(
+                            f"wbs.db v{version} migration left {len(dangling)} "
+                            "rows with broken references"
+                        )
                 conn.execute(f"PRAGMA user_version = {version}")
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
+            finally:
+                if rebuild:
+                    conn.execute("PRAGMA foreign_keys = ON")
 
     # -- backups ------------------------------------------------------
     def backup(self) -> Path | None:

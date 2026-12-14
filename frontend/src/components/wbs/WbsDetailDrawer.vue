@@ -54,9 +54,9 @@
                 v-else
                 class="mono"
                 :class="{ 'field-edit': canEditSeq }"
-                :title="canEditSeq ? 'Double-click to change the sequence number' : ''"
+                :title="seqTitle"
                 @dblclick="canEditSeq && startField('seq', String(detail.sequence_num))"
-              >{{ detail.sequence_num }}</span>
+              >{{ detail.sequence_num ?? '-' }}</span>
             </div>
             <div class="field">
               <label>Project</label>
@@ -443,7 +443,12 @@ async function run(fn: () => Promise<unknown>): Promise<boolean> {
 // any status; role only makes sense for an atomic pending WI and who runs the
 // item is frozen once it starts. Prose can always be fixed too.
 const canEditRole = computed(() => !!detail.value?.is_atomic && detail.value?.status === 'ASN')
-const canEditSeq = computed(() => !!detail.value)
+// Only the children of a WI are ordered: a top-level WI has no sequence number.
+const canEditSeq = computed(() => !!detail.value && detail.value.parent_wi !== null)
+const seqTitle = computed(() => {
+  if (canEditSeq.value) return 'Double-click to change the sequence number'
+  return detail.value?.parent_wi === null ? 'Top-level WIs are not ordered' : ''
+})
 const canEditProject = computed(() => detail.value?.parent_wi === null)
 const canEditReview = computed(() => !!detail.value?.is_atomic)
 
@@ -502,7 +507,7 @@ function startEdit() {
   form.name = d.name
   form.description = d.description
   form.role = d.role ?? ''
-  form.sequence_num = d.sequence_num
+  form.sequence_num = d.sequence_num ?? 0
   editing.value = true
 }
 

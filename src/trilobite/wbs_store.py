@@ -12,9 +12,11 @@ Vocabulary (see ``doc/plan_wbs.md``):
 * ``lane`` is the parallelism channel inside a role: one lane = one session =
   one run at a time. Same ``sequence_num`` + different ``lane`` runs in
   parallel, same lane runs in sequence order.
-* sequence numbers are spaced by 100 so a new item usually slots in without
-  touching its siblings; when there is no room the whole task list is
-  renumbered (groups keep sharing a number, so parallelism survives).
+* only the children of a WI are ordered: they carry a ``sequence_num`` spaced by
+  100, so a new item usually slots in without touching its siblings; when there
+  is no room the whole task list is renumbered (groups keep sharing a number, so
+  parallelism survives). **Top-level WIs have none** -- they are independent of
+  each other and every one of them is runnable right away.
 """
 
 import logging
@@ -351,8 +353,9 @@ class WorkItemStore:
         return row
 
     def last_sequence(self, parent: int | None) -> int:
+        """Highest sequence number under ``parent`` (0 for an unordered level)."""
         children = self.children_of(parent)
-        return max((c["sequence_num"] for c in children), default=0)
+        return max((c["sequence_num"] or 0 for c in children), default=0)
 
     # ------------------------------------------------------------------
     # projects
@@ -535,9 +538,12 @@ class WorkItemStore:
         for row in rows:
             children.setdefault(row["parent_wi"], []).append(row)
         for group in children.values():
-            group.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
+            group.sort(key=lambda r: (r["sequence_num"] or 0, r["wi_number"]))
 
         def prereq_ok(node: dict) -> bool:
+            if node["parent_wi"] is None:
+                # Top-level items carry no sequence number: they are independent.
+                return True
             for sib in children.get(node["parent_wi"], []):
                 if sib["wi_number"] == node["wi_number"]:
                     continue
@@ -602,7 +608,7 @@ class WorkItemStore:
                 and (row["parent_wi"], row["lane_effective"]) not in lane_busy
             ):
                 ready.append(row)
-        ready.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
+        ready.sort(key=lambda r: (r["sequence_num"] or 0, r["wi_number"]))
         return ready, by_id
 
     def ready_items(self, limit: int = 8) -> list[dict]:
@@ -657,8 +663,8 @@ class WorkItemStore:
                         {**row, "issue": f"prerequisite cancelled: {', '.join(cancelled)} -- this WI will never run"}
                     )
         running.sort(key=lambda r: r["wi_number"])
-        need_you.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
-        queued.sort(key=lambda r: (r["sequence_num"], r["wi_number"]))
+        need_you.sort(key=lambda r: (r["sequence_num"] or 0, r["wi_number"]))
+        queued.sort(key=lambda r: (r["sequence_num"] or 0, r["wi_number"]))
         return {
             "need_you": need_you,
             "running": running,
@@ -670,7 +676,11 @@ class WorkItemStore:
     # creation
     # ------------------------------------------------------------------
     def _group_list(self, parent: int | None) -> list[dict]:
-        """Siblings grouped by sequence number, in order."""
+        """Siblings grouped by sequence number, in order.
+
+        Only a WI's children are ordered; the top level has no sequence numbers
+        and therefore no groups.
+        """
         groups: list[dict] = []
         for row in self.children_of(parent):
             if groups and groups[-1]["seq"] == row["sequence_num"]:
@@ -737,11 +747,23 @@ class WorkItemStore:
         specs: list[dict],
         place: str,
         anchor: int | None,
-    ) -> tuple[list[int], list[dict] | None]:
+    ) -> tuple[list[int | None], list[dict] | None]:
         """Return the sequence number for each spec plus an optional renumber map."""
-        groups = self._group_list(parent)
         if place not in ("end", "before", "after"):
             raise WbsError('Error: place must be "end", "before" or "after".')
+        if parent is None:
+            explicit = next((s["name"] for s in specs if s["seq"] is not None), None)
+            if explicit is not None:
+                raise WbsError(
+                    f'Error: top-level WIs are not ordered, so "{explicit}" cannot have a seq. '
+                    "Pass seq/place only under a parent WI."
+                )
+            if place != "end" or anchor is not None:
+                raise WbsError(
+                    "Error: top-level WIs are not ordered; place/anchor only apply under a parent WI."
+                )
+            return [None] * len(specs), None
+        groups = self._group_list(parent)
 
         explicit = [s for s in specs if s["seq"] is not None]
 
@@ -765,7 +787,7 @@ class WorkItemStore:
         else:  # place == "end" with explicit seqs
             insert_at = len(groups)
 
-        assigned: list[int] = []
+        assigned: list[int | None] = []
         if explicit:
             assigned = [s["seq"] if s["seq"] is not None else 0 for s in specs]
             # auto-number the unnumbered ones after the previous group
@@ -916,7 +938,7 @@ class WorkItemStore:
         }
 
     def _lane_conflicts(
-        self, parent: int | None, specs: list[dict], assigned: list[int]
+        self, parent: int | None, specs: list[dict], assigned: list[int | None]
     ) -> list[str]:
         """Reject a lane that would mix roles (a lane runs as one role only)."""
         errors: list[str] = []
@@ -945,7 +967,7 @@ class WorkItemStore:
         self,
         spec: dict,
         parent: int | None,
-        seq: int,
+        seq: int | None,
         project_id: str | None,
         work_dir: str | None,
         author: str,
@@ -1376,7 +1398,17 @@ class WorkItemStore:
             new_parent = dest
             updates["parent_wi"] = dest
         siblings = [s for s in self.children_of(new_parent) if s["wi_number"] != wi]
-        if seq is not None:
+        if new_parent is None:
+            if seq is not None:
+                raise WbsError(
+                    f"Error: {format_wi(wi)} is a top-level WI; top-level WIs are not ordered "
+                    "and have no seq."
+                )
+            if place in ("before", "after"):
+                raise WbsError(
+                    f"Error: {format_wi(wi)} is a top-level WI; place/anchor only apply under a parent WI."
+                )
+        elif seq is not None:
             try:
                 seq = int(seq)
             except (TypeError, ValueError):
@@ -1686,8 +1718,12 @@ class WorkItemStore:
                 start = i + 1
                 break
         segment = siblings[start : position + 1]
-        span = review_row["sequence_num"] - segment[0]["sequence_num"]
-        shift = span + SEQ_STEP
+        # Top-level items have no sequence numbers, so nothing shifts: the copies
+        # are simply appended as further top-level items.
+        shift = 0
+        if parent is not None:
+            span = review_row["sequence_num"] - segment[0]["sequence_num"]
+            shift = span + SEQ_STEP
 
         copies: list[int] = []
         feedback = None
@@ -1700,21 +1736,22 @@ class WorkItemStore:
                 self._clone_subtree(
                     item,
                     parent,
-                    item["sequence_num"] + shift,
+                    None if parent is None else item["sequence_num"] + shift,
                     name=f"{base_name}-iter {iteration}",
                     iteration=iteration,
                     iteration_of=item["wi_number"],
                     feedback=feedback if index == 0 else None,
                 )
             )
-        prev_new = review_row["sequence_num"] + shift
-        for sibling in siblings[position + 1 :]:
-            new_seq = max(sibling["sequence_num"] + shift, prev_new + 1)
-            prev_new = new_seq
-            self.db.conn.execute(
-                "UPDATE work_items SET sequence_num = ?, updated_at = ? WHERE wi_number = ?",
-                (new_seq, now(), sibling["wi_number"]),
-            )
+        if parent is not None:
+            prev_new = review_row["sequence_num"] + shift
+            for sibling in siblings[position + 1 :]:
+                new_seq = max(sibling["sequence_num"] + shift, prev_new + 1)
+                prev_new = new_seq
+                self.db.conn.execute(
+                    "UPDATE work_items SET sequence_num = ?, updated_at = ? WHERE wi_number = ?",
+                    (new_seq, now(), sibling["wi_number"]),
+                )
         return copies
 
     def _review_feedback(self, review_row: dict, iteration: int) -> str:
@@ -1734,7 +1771,7 @@ class WorkItemStore:
         self,
         row: dict,
         parent: int | None,
-        seq: int,
+        seq: int | None,
         name: str,
         iteration: int,
         iteration_of: int,
