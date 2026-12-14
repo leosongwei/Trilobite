@@ -434,19 +434,6 @@ function reject(wi: number) {
   font-weight: 600;
   color: var(--accent-text);
 }
-.select {
-  background: var(--bg-input);
-  border: 1px solid var(--border-strong);
-  color: var(--text);
-  border-radius: 3px;
-  padding: 3px 6px;
-  font-size: 12px;
-  font-family: inherit;
-}
-.select.small {
-  font-size: 11px;
-  padding: 2px 6px;
-}
 .sched {
   background: var(--bg-widget);
   border: 1px solid var(--border-widget);
@@ -653,19 +640,8 @@ function reject(wi: number) {
   border: 1px solid var(--border-widget);
   border-radius: 3px;
 }
-.input.small {
-  background: var(--bg-input);
-  border: 1px solid var(--border-strong);
-  color: var(--text);
-  border-radius: 3px;
-  padding: 2px 6px;
-  font-size: 11px;
-  font-family: inherit;
+.add-panel .input.small {
   width: 120px;
-}
-.input.small:focus {
-  outline: none;
-  border-color: var(--accent-focus);
 }
 .btn {
   background: var(--bg-widget);
@@ -702,6 +678,83 @@ function reject(wi: number) {
 @media (max-width: 900px) {
   .wbs-main {
     flex-direction: column;
+  }
+  /* The table/tree pane is the scrolling one; the todo panel below it sizes
+     to its content (see WbsTodoPanel). */
+  .wbs-left {
+    min-height: 0;
+  }
+
+  /* Left to wrap on its own the toolbar breaks into a cramped jumble of
+     half-filled lines. Reorder it into two deliberate rows -- actions on top,
+     status/filter controls below -- and drop the labels that only add noise
+     there (the view title above the Back button, the sync timestamp). The
+     document order still rules on wider screens. */
+  .wbs-topbar > * {
+    order: 7; /* second row (status / filter group) by default */
+  }
+  .back {
+    order: 1;
+  }
+  .title {
+    display: none;
+  }
+  .tabs {
+    order: 3;
+  }
+  .spacer {
+    order: 4;
+  }
+  .primary {
+    order: 5;
+  }
+  /* Zero-height full-width item: forces the wrap between the two rows. */
+  .wbs-topbar::after {
+    content: '';
+    order: 6;
+    flex: 0 0 100%;
+    height: 0;
+  }
+  .sync {
+    display: none;
+  }
+  .reload {
+    order: 9;
+    margin-left: auto;
+  }
+  /* The filter editor is one long row (field select, value, Not, Add,
+     Cancel): let it wrap so Add stays reachable. */
+  .add-panel {
+    flex-wrap: wrap;
+  }
+  .add-panel .select.small,
+  .add-panel .input.small {
+    flex: 1 1 120px;
+    width: auto;
+    min-width: 0;
+  }
+}
+
+/* Phone widths: shrink the toolbar controls so both rows fit side by side. */
+@media (max-width: 768px) {
+  .wbs-topbar {
+    gap: 6px 4px;
+    padding: 6px 8px;
+  }
+  .tabs button {
+    padding: 3px 10px;
+  }
+  .select {
+    font-size: 11px;
+    padding: 2px 4px;
+  }
+  .sched {
+    font-size: 10px;
+    padding: 2px 8px;
+  }
+  .concurrency {
+    font-size: 10px;
+    padding: 1px 3px;
   }
 }
 </style>

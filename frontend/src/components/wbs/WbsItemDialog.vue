@@ -611,6 +611,11 @@ function onApplied(result: WbsWriteResult) {
   min-width: 56px;
   flex-shrink: 0;
 }
+/* The prerequisite editor stretches across the row next to its label. */
+.form-row .dep-editor {
+  flex: 1;
+  min-width: 0;
+}
 .field-label.required::after {
   content: ' *';
   color: var(--amber);

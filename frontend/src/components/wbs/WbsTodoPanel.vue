@@ -401,4 +401,15 @@ function duration(start: number | null): string {
     width: 260px;
   }
 }
+/* Stacked below the table (WbsView switches .wbs-main to a column): span the
+   full width and size to the content, capped so the list above keeps room. */
+@media (max-width: 900px) {
+  .todo-panel {
+    width: auto;
+    flex: 0 1 auto;
+    max-height: 45%;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}
 </style>
