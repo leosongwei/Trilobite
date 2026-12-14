@@ -36,6 +36,10 @@ DESC_MAX = 2000
 LANE_MAX = 32
 EVENTS_KEEP = 5000
 MAX_NUDGES = 2
+FILTER_TYPES = ("name", "status", "role", "project")
+FILTER_VALUE_MAX = 200
+MAX_FILTER_GROUP = 50
+MAX_FILTER_PRESETS = 30
 
 STATUS_ASN = "ASN"
 STATUS_WRK = "WRK"
@@ -155,6 +159,73 @@ class WorkItemStore:
             self._set_meta("scheduler_enabled", "1" if enabled else "0")
             self._bump()
             self.add_event(None, None, "meta", {"scheduler_enabled": enabled})
+
+    # ------------------------------------------------------------------
+    # list filters: the active filter group plus saved presets. They live in
+    # the db (not in browser storage) so every tab and every restart sees the
+    # same groups.
+    # ------------------------------------------------------------------
+    def _clean_filter_group(self, raw: Any) -> list[dict]:
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise WbsError("Error: a filter group must be a list of conditions.")
+        if len(raw) > MAX_FILTER_GROUP:
+            raise WbsError(f"Error: a filter group holds at most {MAX_FILTER_GROUP} conditions.")
+        group: list[dict] = []
+        for cond in raw:
+            if not isinstance(cond, dict):
+                raise WbsError("Error: each filter condition needs type, value and negate.")
+            kind = str(cond.get("type") or "").strip()
+            if kind not in FILTER_TYPES:
+                raise WbsError(
+                    f'Error: unknown filter type "{kind}"; use one of {", ".join(FILTER_TYPES)}.'
+                )
+            value = str(cond.get("value") or "").strip()
+            if not value:
+                raise WbsError("Error: a filter condition needs a non-empty value.")
+            if len(value) > FILTER_VALUE_MAX:
+                raise WbsError(
+                    f"Error: filter value is {len(value)} characters, limit is {FILTER_VALUE_MAX}."
+                )
+            group.append({"type": kind, "value": value, "negate": _as_bool(cond.get("negate"))})
+        return group
+
+    def wbs_filters(self) -> dict:
+        import json
+
+        empty: dict = {"active": [], "presets": []}
+        raw = self._meta("ui_filters")
+        if not raw:
+            return empty
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return empty
+        if not isinstance(data, dict):
+            return empty
+        try:
+            active = self._clean_filter_group(data.get("active"))
+            presets = [self._clean_filter_group(group) for group in (data.get("presets") or [])]
+        except (WbsError, TypeError):
+            return empty
+        return {"active": active, "presets": presets}
+
+    def set_wbs_filters(self, active: Any, presets: Any) -> dict:
+        import json
+
+        group = self._clean_filter_group(active)
+        if presets is None:
+            presets = []
+        if not isinstance(presets, list):
+            raise WbsError("Error: presets must be a list of filter groups.")
+        if len(presets) > MAX_FILTER_PRESETS:
+            raise WbsError(f"Error: keep at most {MAX_FILTER_PRESETS} presets.")
+        saved = [self._clean_filter_group(p) for p in presets]
+        payload = {"active": group, "presets": saved}
+        with self.db.transaction():
+            self._set_meta("ui_filters", json.dumps(payload, ensure_ascii=False))
+        return payload
 
     # ------------------------------------------------------------------
     # events / notes

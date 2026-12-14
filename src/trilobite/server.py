@@ -1271,6 +1271,11 @@ class WbsSchedulerRequest(BaseModel):
     enabled: bool
 
 
+class WbsFiltersRequest(BaseModel):
+    active: list[dict] = []
+    presets: list[list[dict]] = []
+
+
 class WbsCommentRequest(BaseModel):
     text: str
 
@@ -1353,6 +1358,19 @@ async def wbs_state(since: int | None = None):
 async def wbs_scheduler_toggle(req: WbsSchedulerRequest):
     _wbs_store().set_scheduler_enabled(req.enabled)
     return {"status": "ok", "enabled": req.enabled}
+
+
+@app.get("/api/wbs/filters")
+async def wbs_get_filters():
+    return _wbs_store().wbs_filters()
+
+
+@app.put("/api/wbs/filters")
+async def wbs_put_filters(req: WbsFiltersRequest):
+    try:
+        return _wbs_store().set_wbs_filters(req.active, req.presets)
+    except WbsError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/wbs/projects")
