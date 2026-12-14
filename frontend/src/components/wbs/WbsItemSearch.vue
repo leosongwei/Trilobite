@@ -194,4 +194,15 @@ defineExpose({ focus: () => inputEl.value?.focus() })
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+/* Phone widths: field select + query + "Not" no longer fit on one line, so
+   wrap them instead of letting the checkbox fall off the right edge. */
+@media (max-width: 768px) {
+  .ws-bar {
+    flex-wrap: wrap;
+  }
+  .ws-input {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+}
 </style>

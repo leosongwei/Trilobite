@@ -716,4 +716,14 @@ defineExpose({ errors })
   font-size: 11px;
   color: var(--text-ghost);
 }
+/* Phone widths: the column set is wider than the drawer, so scroll the grid
+   sideways instead of squeezing the labels into each other. */
+@media (max-width: 768px) {
+  .ct-grid {
+    overflow-x: auto;
+  }
+  .ct-row {
+    min-width: 660px;
+  }
+}
 </style>
