@@ -47,6 +47,25 @@ def is_git_repo(root: Path) -> bool:
     return _git(root, "rev-parse", "--is-inside-work-tree").returncode == 0
 
 
+def nearest_git_root(path: Path, top: Path) -> Path:
+    """The innermost directory from *path* up to *top* holding a ``.git`` entry.
+
+    A linked git worktree (``git worktree add /tmp/foo``) marks itself with a
+    ``.git`` *file* pointing back at the main repository's ``.git/worktrees``,
+    while a clone has a ``.git`` directory; both forms count, so a worktree
+    dropped inside a wider directory (typically ``/tmp``) can be listed and
+    diffed as its own repository instead of being treated as plain files.
+    Falls back to *top* when no ``.git`` entry sits in between.
+    """
+    cur = path if path.is_dir() else path.parent
+    while True:
+        if (cur / ".git").exists():
+            return cur
+        if cur == top or cur == cur.parent:
+            return top
+        cur = cur.parent
+
+
 def list_branches(root: Path) -> list[str]:
     proc = _git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
     return [b for b in proc.stdout.splitlines() if b]

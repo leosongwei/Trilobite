@@ -4,7 +4,7 @@
       <div class="tree-row dir" :class="{ changed: node.changed }" @click="toggle(node)">
         <span class="tree-arrow ms ms-expand" :class="{ open: node.expanded }"></span>
         <span class="tree-icon ms ms-folder"></span>
-        <span class="tree-name" :title="node.path">{{ node.name }}</span>
+        <span class="tree-name" :title="node.title">{{ node.name }}</span>
       </div>
       <div v-if="node.expanded" class="tree-children">
         <div v-if="node.loading" class="tree-hint">loading&#8230;</div>
@@ -56,11 +56,16 @@ import type { FsEntry, FsListing } from '../api'
 export interface FsRoot {
   path: string
   name: string
+  /** Tooltip of the root row; defaults to the path. */
+  title?: string
+  /** Roots start expanded; ``/tmp`` stays collapsed until clicked. */
+  collapsed?: boolean
 }
 
 export interface DirNode {
   path: string
   name: string
+  title: string
   expanded: boolean
   loading: boolean
   loaded: boolean
@@ -103,10 +108,11 @@ function badgeChar(status: string): string {
   return status === 'untracked' ? '[U]' : status[0].toUpperCase()
 }
 
-function makeNode(path: string, name: string): DirNode {
+function makeNode(path: string, name: string, title?: string): DirNode {
   return {
     path,
     name,
+    title: title ?? path,
     expanded: false,
     loading: false,
     loaded: false,
@@ -211,11 +217,12 @@ watch(
       rootNodes.value = []
       return
     }
-    rootNodes.value = roots.map((r) => makeNode(r.path, r.name))
-    for (const node of rootNodes.value) {
-      node.expanded = true
-      loadNode(node)
-    }
+    rootNodes.value = roots.map((r) => makeNode(r.path, r.name, r.title))
+    roots.forEach((r, i) => {
+      if (r.collapsed) return
+      rootNodes.value[i].expanded = true
+      loadNode(rootNodes.value[i])
+    })
   },
   { immediate: true },
 )

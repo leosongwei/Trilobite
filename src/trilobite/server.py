@@ -43,6 +43,7 @@ from src.trilobite.git_ops import (
     default_diff_base,
     is_git_repo,
     list_dir,
+    nearest_git_root,
     ref_exists,
     show_base_content,
 )
@@ -56,6 +57,7 @@ from src.trilobite.projects import (
 )
 from src.trilobite.concurrency import create_limiter
 from src.trilobite.jsonio import write_json_atomic
+from src.trilobite.sandbox import bwrap_available
 from src.trilobite.timer import TimerService
 from src.trilobite.version import get_version as get_pkg_version
 from src.trilobite.wbs_db import open_database
@@ -1039,28 +1041,74 @@ async def get_history(name: str):
 # goes through resolve_file_path so the workspace boundary and the sensitive
 # file filter are enforced exactly like the agent's file tools.
 
-def _fs_roots(agent: Agent) -> list[Path]:
+#: Host ``/tmp``. ``resolve_file_path`` allows it implicitly (agent tools need
+#: no permission request for scratch files), and the file manager browses it as
+#: the session's own ``/tmp`` when the sandbox is off.
+_HOST_TMP = Path("/tmp")
+
+
+def _fs_workspace_roots(agent: Agent) -> list[Path]:
     return [Path(agent.working_dir)] + agent.all_additional_dirs
 
 
+def _fs_tmp_root(agent: Agent) -> Path:
+    """The host directory the session's ``/tmp`` names.
+
+    With the bubblewrap sandbox on, bash and the file tools see the session
+    scratch directory as ``/tmp`` (bwrap binds it there, see
+    ``sandbox.build_bwrap_argv``), so the file manager browses that same
+    directory while addressing it as ``/tmp``. With the sandbox off, ``/tmp``
+    is the host's.
+    """
+    if not (agent.use_bwrap and bwrap_available()):
+        return _HOST_TMP
+    tmp = agent.session_dir / "tmp"
+    try:
+        tmp.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return tmp
+
+
+def _fs_roots(agent: Agent) -> list[Path]:
+    return _fs_workspace_roots(agent) + [_fs_tmp_root(agent)]
+
+
 def _fs_resolve(agent: Agent, path: str) -> Path:
-    """Resolve a file-manager path, enforcing the workspace boundary."""
+    """Resolve a file-manager path, enforcing the workspace boundary.
+
+    ``/tmp`` names the directory ``_fs_tmp_root`` returns -- the same ``/tmp``
+    the agent's tools see, so a worktree the model created as ``/tmp/foo``
+    shows up under ``/tmp`` in the tree whatever the sandbox switch says.
+    """
     filepath, error, perm_path = resolve_file_path(
         path, Path(agent.working_dir), agent.all_additional_dirs
     )
     if perm_path or error:
         raise HTTPException(status_code=400, detail=error or "path outside workspace")
-    return filepath
+    tmp_root = _fs_tmp_root(agent)
+    if tmp_root == _HOST_TMP or not filepath.is_relative_to(_HOST_TMP):
+        return filepath
+    # A workspace that itself lives under /tmp keeps its real path.
+    if any(filepath.is_relative_to(r) for r in _fs_workspace_roots(agent)):
+        return filepath
+    return tmp_root / filepath.relative_to(_HOST_TMP)
 
 
 def _fs_root_for(agent: Agent, path: Path) -> Path:
-    """The workspace root (working_dir or an additional_dir) containing path."""
+    """The root *path* is listed and diffed against.
+
+    Normally its workspace root (working_dir, an additional_dir or the
+    session's ``/tmp``), unless a git repository -- e.g. a linked worktree
+    (``.git`` file) created under ``/tmp`` -- sits in between: that repository
+    becomes the root, so its files get their own git statuses and diffs.
+    """
     for root in _fs_roots(agent):
         try:
             path.relative_to(root)
-            return root
         except ValueError:
             continue
+        return nearest_git_root(path, root)
     raise HTTPException(status_code=400, detail="path outside workspace")
 
 

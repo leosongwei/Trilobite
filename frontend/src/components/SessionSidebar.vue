@@ -408,21 +408,34 @@ async function handleProjectChange(e: Event) {
   }
 }
 
-// File tree roots: the session's working dir plus the authorized dirs. The
-// key is a joined string so the tree only rebuilds when they actually change
-// (the sessions list itself is polled every 3 s).
+// File tree roots: the session's working dir, the authorized dirs and the
+// session's /tmp (the sandbox scratch directory while bwrap is on, the host's
+// /tmp otherwise -- the same /tmp the agent's tools see). The key is a joined
+// string so the tree only rebuilds when they actually change (the sessions
+// list itself is polled every 3 s); the sandbox switch is part of it because
+// it decides which directory /tmp names.
 const rootsKey = computed(() => {
   const cur = currentSessionObj.value
-  return cur ? [cur.working_dir, ...state.additionalDirs].join('\n') : ''
+  if (!cur) return ''
+  const tmp = useBwrapEnabled.value ? 'tmp:sandbox' : 'tmp:host'
+  return [cur.working_dir, ...state.additionalDirs, tmp].join('\n')
 })
 const fsRoots = ref<FsRoot[]>([])
 watch(rootsKey, (key) => {
-  if (!key) {
+  const cur = currentSessionObj.value
+  if (!key || !cur) {
     fsRoots.value = []
     return
   }
-  const parts = key.split('\n')
-  fsRoots.value = parts.map((p) => ({ path: p, name: basename(p) }))
+  fsRoots.value = [
+    ...[cur.working_dir, ...state.additionalDirs].map((p) => ({ path: p, name: basename(p) })),
+    {
+      path: '/tmp',
+      name: '/tmp',
+      title: useBwrapEnabled.value ? '/tmp (session scratch)' : '/tmp (host)',
+      collapsed: true,
+    },
+  ]
 }, { immediate: true })
 
 function basename(p: string): string {

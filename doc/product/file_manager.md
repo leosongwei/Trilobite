@@ -13,6 +13,7 @@
 ## 入口与布局
 
 * 文件树**内嵌在 sidebar**（`SessionSidebar` 底部，"Session files" 区域，仅主 session），默认展开工作区根目录——无需单独打开文件管理器即可浏览文件、查看 vs 分支的改动高亮。点击文件在 main 区域打开文件内容视图（顶栏提供"返回对话"按钮）。
+* 文件树根 = 工作区 + 授权目录 + **会话的 `/tmp`**。这个 `/tmp` 就是 agent 工具看到的那个：`use_bwrap` 开启时为 session scratch 目录（bwrap 把它 bind 到 `/tmp`），关闭时为宿主 `/tmp`；切换沙箱开关后树重建。`/tmp` 根默认折叠（宿主 `/tmp` 往往很大），悬停 title 标明是 session scratch 还是 host。
 * sidebar 中 session 列表与下方面板（会话信息 + 文件树）之间有一条**可上下拖拽的分划线**，调整两部分高度。
 * sidebar **宽度**可通过其右边缘的竖向分划线拖动调整（200px 到视口 40%），持久化到 localStorage；窄屏（≤768px）下 sidebar 仍是隐藏的抽屉，不显示宽度分划线。
 * 切换会话时自动关闭文件视图回到对话，文件树随之重建。
@@ -89,6 +90,7 @@ grep -E "^def .*\(self\):$" app.py
 轻量 git 封装（与 `file_ops.py` 同风格，subprocess 调用、无第三方依赖）：
 
 * `is_git_repo(root)` → bool（`git rev-parse --is-inside-work-tree`）
+* `nearest_git_root(path, top)` → 从 `path` 向上到 `top` 之间**最近的带 `.git` 条目的目录**（clone 是 `.git` 目录，linked worktree 是 `.git` 文件），没有则返回 `top`
 * `list_dir(root, relpath)` → 单个目录的条目清单 + git 状态：
   * git 仓库：`git ls-files -z -- <dir>` 取 tracked 文件 + `git ls-files -z -o --exclude-standard -- <dir>` 取未跟踪非忽略文件（被 .gitignore 忽略的目录如 `.venv`/`node_modules` 天然不出现；`-z` 保证中文等非 ASCII 路径不被转义），再配合 `git status --porcelain -z -- <dir>` 标记 `modified/added/deleted/untracked`，其余为 `clean`
   * 非 git 仓库：`os.listdir`（复用 `file_ops.NOISE_DIRS` 剪枝噪音目录），全部标记 `untracked`
@@ -107,6 +109,12 @@ grep -E "^def .*\(self\):$" app.py
 | GET | `/api/sessions/{name}/fs/file?path=` | 读文件全文 |
 | GET | `/api/sessions/{name}/fs/diff?path=&base=<ref>` | 文件 vs 基线的 diff（`DiffRow[]`，`base` 省略则自动探测） |
 | PUT | `/api/sessions/{name}/fs/file` | 保存文件（body: `{path, content}`） |
+
+### `/tmp` 根与嵌套 git worktree
+
+* 会话的 `/tmp` 由 `_fs_tmp_root` 解析：`use_bwrap` 开启且 bwrap 可用时为 `session_dir/tmp`（session scratch，按需 `mkdir`），否则是宿主 `/tmp`。
+* 路径参数里的 `/tmp/...` 由 `_fs_resolve` 映射到该目录（工作区本身在 `/tmp` 下时不做映射），所以 UI 的 `/tmp/foo` 始终指 agent 工具看到的同一个目录：模型在沙箱里 `git worktree add /tmp/foo` 落在 `session_dir/tmp/foo`，文件管理器的 `/tmp` 根里直接就能看到。
+* 列目录与取 diff 的根不是固定写死的工作区根：`_fs_root_for` 从目标路径向上到所属 workspace 根，取最近的带 `.git` 条目的目录（`git_ops.nearest_git_root`）作为根。于是 `/tmp` 里 `git worktree add` 出来的目录被当成独立仓库——条目带自己的 git 状态徽章、分支下拉与 diff 基线（`default_diff_base` 落到该仓库的主干分支），diff 走该 worktree 的 `git show <base>:<relpath>`。
 
 #### `GET /fs/list?path=<dir>`
 
@@ -203,6 +211,9 @@ Agent 每个工具执行完毕后，后端判断该工具是否**可能改动工
 | 超过 512 KB | 拒绝读取/编辑/diff，提示用 agent 的 `read` 工具分页查看 |
 | 敏感文件（.env 等） | 树中显示但读取/保存被后端拒绝 |
 | working_dir / additional_dirs 之外 | 后端拒绝（不会出现在树中，除非手动构造请求） |
+| `/tmp` 根 | `use_bwrap` 开启时指向 `session_dir/tmp`，关闭时指向宿主 `/tmp`；切换开关后树重建 |
+| `/tmp` 里的 git worktree | 识别 `.git` 文件，作为独立仓库列目录/取 diff |
+| 工作区本身在 `/tmp` 下 | `/tmp/...` 不映射到 session scratch，按普通工作区路径处理 |
 | agent 运行中编辑文件 | 允许；用户自行承担与 agent 读取的时序一致性（与终端里手动改文件同等语义） |
 | subagent 会话 | 无文件树 |
 
