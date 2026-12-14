@@ -540,6 +540,18 @@ class WorkItemStore:
         for group in children.values():
             group.sort(key=lambda r: (r["sequence_num"] or 0, r["wi_number"]))
 
+        def channel(row: dict) -> tuple:
+            """Which serialization channel a node belongs to.
+
+            Siblings only queue up when they land in the same channel, i.e. the
+            same lane (the role, unless a lane is set). A grouping node has no
+            role and no lane, so it counts as a role of its own and shares a
+            channel with nobody.
+            """
+            if row["wi_number"] in children:
+                return ("group", row["wi_number"])
+            return ("lane", _lane_of(row))
+
         def prereq_ok(node: dict) -> bool:
             if node["parent_wi"] is None:
                 # Top-level items carry no sequence number: they are independent.
@@ -553,8 +565,8 @@ class WorkItemStore:
                     continue
                 if sib["sequence_num"] > node["sequence_num"]:
                     continue
-                # same parallel group: only the same lane is ordered
-                if _lane_of(sib) == _lane_of(node) and sib["wi_number"] < node["wi_number"]:
+                # same grade: only the same channel is ordered
+                if channel(sib) == channel(node) and sib["wi_number"] < node["wi_number"]:
                     if sib["status"] not in TERMINAL:
                         return False
             return True
@@ -1152,10 +1164,10 @@ class WorkItemStore:
         children after them. Field edits follow ``update_item``'s rules (name and
         description always, role only on an atomic ASN item). A row may also
         carry ``seq`` to move it to that grade at any status
-        (``update_item(seq=...)``: a free number is taken as-is, a crowded one
-        renumbers the neighbours); otherwise reordering is a permutation of the
-        existing sequence numbers, so untouched siblings keep their numbers and
-        parallel groups stay grouped.
+        (``update_item(seq=...)``: the number is taken as-is, a grade another
+        sibling already holds is joined); otherwise reordering is a permutation
+        of the existing sequence numbers, so untouched siblings keep their
+        numbers and parallel groups stay grouped.
 
         Doing it in one transaction is the point: the scheduler only ever sees
         the finished state, never a half-applied reorder.
@@ -1492,20 +1504,21 @@ class WorkItemStore:
     ) -> tuple[int, list[dict]]:
         """Pick a sequence number for ``wi`` inserted at group ``index``.
 
+        ``requested`` is honoured verbatim: a free number becomes a new grade,
+        an existing one joins that grade (same seq = parallel group). Only a
+        positional insert (``requested is None``) may have to renumber the list.
+
         Returns ``(sequence_num, renumber_changes)``; the caller applies the
         changes (the WI's own number included) inside its transaction.
         """
+        if requested is not None:
+            return requested, []
         previous = groups[index - 1]["seq"] if index > 0 else 0
         following = groups[index]["seq"] if index < len(groups) else None
-        if requested is not None and requested > previous and (
-            following is None or requested < following
-        ):
-            return requested, []
-        if requested is None:
-            if following is None:
-                return previous + SEQ_STEP, []
-            if following - previous > 1:
-                return (previous + following) // 2, []
+        if following is None:
+            return previous + SEQ_STEP, []
+        if following - previous > 1:
+            return (previous + following) // 2, []
         changes: list[dict] = []
         entries: list[dict] = []
         for i, group in enumerate(groups):
