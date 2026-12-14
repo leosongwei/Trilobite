@@ -582,7 +582,6 @@ class WorkItemStore:
             row["display"] = format_wi(row["wi_number"])
             row["is_atomic"] = row["wi_number"] not in children
             row["is_gate"] = (row["role"] or "") == USER_ROLE
-            row["prereq_ok"] = prereq_ok(row) and deps_ok(row)
             row["deps_ok"] = deps_ok(row)
             row["pending_deps"] = self._missing_deps(row["wi_number"], by_id)
             row["can_run"] = can_run(row)
@@ -633,7 +632,7 @@ class WorkItemStore:
                 running.append(row)
             if row["attention"]:
                 need_you.append(row)
-            if row["is_gate"] and row["status"] == STATUS_ASN and row["prereq_ok"]:
+            if row["is_gate"] and row["status"] == STATUS_ASN and row["can_run"]:
                 need_you.append(row)
             if row["wi_number"] in ready_ids:
                 row["session"] = sessions.get(row["wi_number"])
