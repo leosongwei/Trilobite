@@ -152,5 +152,14 @@
     "std_name": "fork",
     "std_codepoint": "U+2042",
     "class": "call-split"
+  },
+  {
+    "use": "save filter preset",
+    "name": "save",
+    "codepoint": "e161",
+    "std": "💾",
+    "std_name": "floppy disk",
+    "std_codepoint": "U+1F4BE",
+    "class": "save"
   }
 ]
