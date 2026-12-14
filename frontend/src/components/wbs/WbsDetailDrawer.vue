@@ -4,6 +4,14 @@
       <div class="drawer-grip" title="Drag to resize" @pointerdown="startResize"></div>
       <header class="drawer-head">
         <div class="head-title">
+          <button
+            v-if="parentWi"
+            class="hbtn head-up"
+            :title="`Go to parent WI ${formatWi(parentWi)}`"
+            @click="emit('select', parentWi)"
+          >
+            <span class="ms ms-up"></span>
+          </button>
           <span class="head-wi mono">{{ wi?.display }}</span>
           <span class="head-sep">·</span>
           <span class="head-name" :title="wi?.name">{{ wi?.name }}</span>
@@ -443,6 +451,8 @@ async function run(fn: () => Promise<unknown>): Promise<boolean> {
 // any status; role only makes sense for an atomic pending WI and who runs the
 // item is frozen once it starts. Prose can always be fixed too.
 const canEditRole = computed(() => !!detail.value?.is_atomic && detail.value?.status === 'ASN')
+/** Top-level WIs have no parent to jump to. */
+const parentWi = computed(() => detail.value?.parent_wi ?? null)
 // Only the children of a WI are ordered: a top-level WI has no sequence number.
 const canEditSeq = computed(() => !!detail.value && detail.value.parent_wi !== null)
 const seqTitle = computed(() => {
@@ -750,6 +760,13 @@ const lineageNodes = computed<WbsItem[]>(() => {
 .head-wi {
   color: var(--accent-text);
   font-size: 12px;
+}
+/* Icon-only button sitting right before the WI number. */
+.head-up {
+  padding: 2px 4px;
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
 }
 .head-sep {
   color: var(--text-ghost);

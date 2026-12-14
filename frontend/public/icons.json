@@ -18,6 +18,15 @@
     "class": "back"
   },
   {
+    "use": "jump to parent WI",
+    "name": "arrow_upward",
+    "codepoint": "e5d8",
+    "std": "↑",
+    "std_name": "up arrow",
+    "std_codepoint": "U+2191",
+    "class": "up"
+  },
+  {
     "use": "bash description",
     "name": "build",
     "codepoint": "f8cd",
