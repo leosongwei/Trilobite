@@ -28,6 +28,7 @@
           :class="{
             parallel: item.parallel_peers.length > 0,
             selected: item.wi_number === selected,
+            working: isWorking(item),
             attention: !!item.attention,
             todo: isTodo(item),
           }"
@@ -172,6 +173,11 @@ function isTodo(item: WbsItem): boolean {
   return item.role === 'user' && item.status !== 'CAN' && item.status !== 'CLS'
 }
 
+// Working or blocked on a human: the row gets the green highlight.
+function isWorking(item: WbsItem): boolean {
+  return item.status === 'WRK' || !!item.attention
+}
+
 function roleLabel(item: WbsItem): string {
   // lane is an internal scheduling detail: the UI shows the role only.
   return item.role || '-'
@@ -236,8 +242,19 @@ function fmtTime(ts: number | null | undefined): string {
 .wbs-row:hover td {
   background: var(--bg-hover);
 }
+.wbs-row.working td {
+  background: var(--row-working-bg);
+}
 .wbs-row.selected td {
   background: var(--bg-selected);
+}
+/* Selected while working: the two highlights alternate as diagonal stripes. */
+.wbs-row.working.selected td {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--bg-selected) 0 6px,
+    var(--row-working-bg) 6px 12px
+  );
 }
 .wbs-row.parallel td.col-wi {
   border-left: 2px solid var(--accent-focus);
