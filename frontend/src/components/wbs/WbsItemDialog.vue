@@ -8,7 +8,6 @@
 
       <nav class="dlg-tabs">
         <button :class="{ active: tab === 'blank' }" @click="switchTab('blank')">Blank</button>
-        <button :class="{ active: tab === 'batch' }" @click="switchTab('batch')">Batch</button>
         <button :class="{ active: tab === 'template' }" @click="switchTab('template')">
           From template<span v-if="invalidTemplates" class="tab-dot" title="Some templates are invalid"></span>
         </button>
@@ -106,31 +105,6 @@
           <WbsChildTable v-model="childRows" />
         </template>
 
-        <!-- batch -->
-        <template v-else-if="tab === 'batch'">
-          <div class="batch-hint">
-            One item per line: <code>Name | Role | Seq | review</code>. The last three columns are optional. An empty seq continues from the largest seq under the parent, +100; giving several items the same seq starts them together.
-          </div>
-          <textarea
-            v-model="batchText"
-            class="textarea batch-input"
-            rows="7"
-            placeholder="Break down requirements | builder | 100&#10;Write implementation | builder | 200&#10;Code review | reviewer | 300"
-          ></textarea>
-          <div v-if="batchRows.length" class="batch-preview">
-            <div class="batch-preview-head">
-              Parsed {{ batchRows.length }} rows, {{ batchErrors }} with problems
-            </div>
-            <div v-for="(row, i) in batchRows" :key="i" class="batch-row" :class="{ bad: row.error }">
-              <span class="b-name">{{ row.name || '(empty name)' }}</span>
-              <span class="b-role">{{ row.role || '-' }}</span>
-              <span class="b-seq mono">{{ row.seq ?? `auto ${autoSeq(i)}` }}</span>
-              <span v-if="row.review" class="b-review">review</span>
-              <span v-if="row.error" class="b-error">{{ row.error }}</span>
-            </div>
-          </div>
-        </template>
-
         <!-- template -->
         <template v-else>
           <div class="tpl-layout">
@@ -222,15 +196,7 @@ const defaultProjectId = computed<string | null>(() => {
 
 const ROLE_PRESETS = ['builder', 'reviewer', 'user']
 
-type Tab = 'blank' | 'batch' | 'template'
-
-interface BatchRow {
-  name: string
-  role: string
-  seq: number | null
-  review: boolean
-  error: string
-}
+type Tab = 'blank' | 'template'
 
 const tab = ref<Tab>('blank')
 const parentInput = ref('')
@@ -249,7 +215,6 @@ const childRows = ref<ChildRow[]>([])
 const dependsOn = ref<number[]>([])
 const hasChildRows = computed(() => childRows.value.length > 0)
 
-const batchText = ref('')
 const templateId = ref<string | null>(null)
 
 const busy = ref(false)
@@ -278,7 +243,6 @@ watch(
     isReview.value = false
     childRows.value = []
     dependsOn.value = []
-    batchText.value = ''
     error.value = ''
     templateId.value = templates.value[0]?.id ?? null
   },
@@ -343,10 +307,6 @@ const suggestedSeq = computed<number | null>(() => {
   return max + SEQ_STEP
 })
 
-function autoSeq(index: number): number | null {
-  if (suggestedSeq.value === null) return null
-  return suggestedSeq.value + index * SEQ_STEP
-}
 
 // §2.1 append rules rendered as a hint instead of a fixed sentence: the
 // backend still enforces them, this just tells the user before submitting.
@@ -381,55 +341,13 @@ const conflictHint = computed<{ level: 'error' | 'info'; text: string } | null>(
   return null
 })
 
-const batchRows = computed<BatchRow[]>(() => {
-  const rows: BatchRow[] = []
-  for (const rawLine of batchText.value.split('\n')) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith('#')) continue
-    const parts = line.split('|').map((p) => p.trim())
-    const row: BatchRow = {
-      name: parts[0] ?? '',
-      role: parts[1] ?? '',
-      seq: null,
-      review: /^(1|true|y|yes|review)$/i.test(parts[3] ?? ''),
-      error: '',
-    }
-    if (!row.name) row.error = 'Missing name'
-    const rawSeq = parts[2] ?? ''
-    if (rawSeq) {
-      const n = Number(rawSeq)
-      if (!Number.isInteger(n) || n <= 0) row.error = 'Seq must be a positive integer'
-      else row.seq = n
-    }
-    rows.push(row)
-  }
-  return rows
-})
-
-const batchErrors = computed(() => batchRows.value.filter((r) => r.error).length)
-
 const plannedSeqHint = computed(() => {
   if (place.value !== 'end' || tab.value === 'template') return ''
-  if (tab.value === 'batch') {
-    const rows = batchRows.value.filter((r) => !r.error)
-    if (!rows.length) return ''
-    const seqs = rows.map((r, i) => r.seq ?? autoSeq(i)).filter((s): s is number => s !== null)
-    return seqs.length ? `Sequences to be used: ${seqs.join(', ')}` : ''
-  }
   const seq = seqInput.value.trim() ? Number(seqInput.value) : suggestedSeq.value
   return seq ? `Sequences to be used: ${seq}` : ''
 })
 
-// Items payload shared by the blank and batch tabs.
 function itemPayload(): Record<string, unknown>[] {
-  if (tab.value === 'batch') {
-    return batchRows.value.map((row) => ({
-      name: row.name,
-      role: row.role || null,
-      sequence_num: row.seq,
-      is_review_wi: row.review,
-    }))
-  }
   const seq = seqInput.value.trim() ? Number(seqInput.value) : null
   // A WI with children is a grouping node: it carries no role/review flag and
   // its children are the executable (atomic) tasks. Without children the WI is
@@ -459,12 +377,6 @@ function itemPayload(): Record<string, unknown>[] {
 }
 
 function validate(): string {
-  if (tab.value === 'batch') {
-    if (!batchRows.value.length) return 'No rows to create'
-    const bad = batchRows.value.find((r) => r.error)
-    if (bad) return `Line ${batchRows.value.indexOf(bad) + 1}: ${bad.error}`
-    return ''
-  }
   if (!name.value.trim()) return 'Name is required'
   if (name.value.length > 200) return 'Name must be 200 characters or fewer'
   if (description.value.length > 2000) return 'Description must be 2000 characters or fewer'
@@ -662,9 +574,6 @@ function onApplied(result: WbsWriteResult) {
   font-family: inherit;
   resize: vertical;
 }
-.batch-input {
-  font-family: ui-monospace, 'Cascadia Code', monospace;
-}
 .select {
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
@@ -711,64 +620,11 @@ function onApplied(result: WbsWriteResult) {
   background: var(--chip-amber-bg);
   color: var(--amber);
 }
-.batch-hint {
-  font-size: 11px;
-  color: var(--text-muted);
-  line-height: 1.5;
-}
-.batch-hint code,
 .tpl-fix-hint code {
   font-family: ui-monospace, 'Cascadia Code', monospace;
   background: var(--bg-widget);
   padding: 0 3px;
   border-radius: 2px;
-}
-.batch-preview {
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  overflow: hidden;
-}
-.batch-preview-head {
-  padding: 4px 8px;
-  font-size: 10px;
-  color: var(--text-muted);
-  background: var(--bg-inset);
-  border-bottom: 1px solid var(--border-faint);
-}
-.batch-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 8px;
-  font-size: 11px;
-}
-.batch-row.bad {
-  background: var(--danger-wash);
-}
-.b-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-bright);
-}
-.b-role,
-.b-seq {
-  width: 70px;
-  color: var(--text-faint);
-  flex-shrink: 0;
-}
-.b-review {
-  font-size: 9px;
-  padding: 0 4px;
-  border-radius: 2px;
-  background: var(--chip-blue-bg);
-  color: var(--accent-soft);
-}
-.b-error {
-  color: var(--danger-text);
-  font-size: 10px;
 }
 .tpl-layout {
   display: flex;
