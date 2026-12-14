@@ -38,7 +38,7 @@
             <span v-else class="field-hint">Inherited from parent: {{ parentItem.project_name || 'No project' }}</span>
           </div>
 
-          <div class="form-row">
+          <div v-if="parentNum !== null" class="form-row">
             <label class="field-label">Insert at</label>
             <select v-model="place" class="select">
               <option value="end">End</option>
@@ -74,9 +74,15 @@
               <button v-for="r in ROLE_PRESETS" :key="r" class="chip-btn" @click="role = r">{{ r }}</button>
             </div>
           </div>
-          <div class="form-row">
+          <div v-if="parentNum !== null" class="form-row">
             <label class="field-label">Seq</label>
             <input v-model="seqInput" class="input small" :placeholder="suggestedSeq === null ? '' : String(suggestedSeq)" />
+          </div>
+          <div v-else class="form-row">
+            <label class="field-label">Order</label>
+            <span class="field-hint">
+              Top-level WIs have no seq: they are independent, each one runs as soon as a lane is free
+            </span>
           </div>
           <div class="form-row">
             <label class="field-label">Review WI</label>
@@ -296,14 +302,16 @@ const siblings = computed(() => {
   const parent = parentNum.value
   return state.wbs.items
     .filter((i) => (parent === null ? i.parent_wi === null : i.parent_wi === parent))
-    .sort((a, b) => a.sequence_num - b.sequence_num || a.wi_number - b.wi_number)
+    .sort((a, b) => (a.sequence_num ?? 0) - (b.sequence_num ?? 0) || a.wi_number - b.wi_number)
 })
 
 const SEQ_STEP = 100
 
+// Top-level items are unordered: no sequence number is suggested for them.
 const suggestedSeq = computed<number | null>(() => {
+  if (parentNum.value === null) return null
   if (!siblings.value.length) return SEQ_STEP
-  const max = Math.max(...siblings.value.map((s) => s.sequence_num))
+  const max = Math.max(...siblings.value.map((s) => s.sequence_num ?? 0))
   return max + SEQ_STEP
 })
 
@@ -348,7 +356,9 @@ const plannedSeqHint = computed(() => {
 })
 
 function itemPayload(): Record<string, unknown>[] {
-  const seq = seqInput.value.trim() ? Number(seqInput.value) : null
+  // Top-level items have no sequence number: ignore a stale value from a
+  // parent that was typed and then cleared.
+  const seq = parentNum.value !== null && seqInput.value.trim() ? Number(seqInput.value) : null
   // A WI with children is a grouping node: it carries no role/review flag and
   // its children are the executable (atomic) tasks. Without children the WI is
   // itself a task; an empty role means "a human does it" (backend defaults it
@@ -396,8 +406,9 @@ async function submit() {
     const result = await createWbsItems({
       parent_wi: parentNum.value,
       project: parentItem.value ? null : projectId.value,
-      place: place.value,
-      anchor: anchorNum.value,
+      // Top-level items are unordered: no insertion point applies to them.
+      place: parentNum.value === null ? 'end' : place.value,
+      anchor: parentNum.value === null ? null : anchorNum.value,
       items: itemPayload(),
     })
     const root = result.root_wi ?? result.created?.[0]

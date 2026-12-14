@@ -32,7 +32,9 @@
         <span v-if="row.item.depends_on?.length" class="tree-dep" :title="depTitle(row.item)">
           {{ row.item.depends_on.length }} prereq
         </span>
-        <span class="tree-seq mono">{{ row.item.sequence_num }}</span>
+        <span v-if="row.item.sequence_num !== null" class="tree-seq mono">
+          {{ row.item.sequence_num }}
+        </span>
         <span class="tree-actions">
           <button class="row-btn" title="Details" @click.stop="emit('select', row.item.wi_number)">
             <span class="ms ms-description"></span>
@@ -152,8 +154,10 @@ const tree = computed<{ children: Map<number, WbsItem[]>; roots: WbsItem[] }>(()
     if (list) list.push(item)
     else children.set(parent, [item])
   }
+  // Top-level items have no sequence number; within one parent they all have
+  // one, so the fallback simply keeps the order total.
   const byOrder = (a: WbsItem, b: WbsItem) =>
-    a.sequence_num - b.sequence_num || a.wi_number - b.wi_number
+    (a.sequence_num ?? 0) - (b.sequence_num ?? 0) || a.wi_number - b.wi_number
   roots.sort(byOrder)
   for (const list of children.values()) list.sort(byOrder)
   return { children, roots }

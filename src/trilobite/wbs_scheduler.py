@@ -220,8 +220,11 @@ class WorkItemScheduler:
             review = " (review)" if sibling["is_review_wi"] else ""
             if sibling.get("review_result"):
                 review += f" ({sibling['review_result']})"
+            seq = sibling["sequence_num"]
+            # Top-level siblings carry no sequence number (they are unordered).
+            prefix = f"{seq:>4}" if seq is not None else "   -"
             lines.append(
-                f"    {sibling['sequence_num']:>4} {lane:<6} {format_wi(sibling['wi_number'])} "
+                f"    {prefix} {lane:<6} {format_wi(sibling['wi_number'])} "
                 f"{sibling['status']} {sibling['role'] or '-'}{review}{marker}"
             )
         notes = self.store.notes_of(wi)

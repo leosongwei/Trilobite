@@ -201,8 +201,9 @@ metadata; the image content itself is in the follow-up user message.
 WBS_TOOLS_PROMPT = """# Work items (WBS)
 
 There is a `wbs` tool for a tree of work items (WIs) that a scheduler can run
-automatically. A WI has a name, an optional role, a sequence number and a lane;
-leaves are executed by role sessions, nodes with children just group them.
+automatically. A WI has a name, an optional role and a lane; the children of a
+WI also have a sequence number that orders them. Leaves are executed by role
+sessions, nodes with children just group them.
 
 - One entry point: every WI operation goes through `wbs`. Start with
   `{cmd:"help"}` to see the commands this session has, then
@@ -215,29 +216,36 @@ leaves are executed by role sessions, nodes with children just group them.
   sequence number, which siblings are still running) instead of guessing ids.
 - Templates: `template.list`, then ask the user for any missing required
   parameter; never invent parameter values.
-- Order is semantics: `place:"end"` by default, `place:"before"/"after"` with
-  `anchor` to insert. Multiple items in one call use the `items` order. For
+- Only the children of a WI are ordered. Top-level items carry no sequence
+  number: they know nothing about each other and each one is runnable right
+  away. Under a parent, `place:"end"` is the default and `place:"before"/"after"`
+  with `anchor` inserts; multiple items in one call use the `items` order. For
   anything order-sensitive, run it once with `dry_run:true` and read the plan
   back to the user first.
-- Parallelism is a lane, not a role: give the items the same `seq` and separate
-  `lane`s (`aaa`/`bbb`/`ccc`) when the user says "these can run at the same
-  time". Without a lane they land in one session and run one after another.
+- Sequence numbers are a child-list thing; parallelism is a lane, not a role:
+  give the items the same `seq` and separate `lane`s (`aaa`/`bbb`/`ccc`) when
+  the user says "these can run at the same time". Without a lane they land in
+  one session and run one after another. Separate top-level items already run
+  side by side (different lanes / different trees).
 - Projects: a WI tree belongs to exactly one project and only top-level items
   can pick it. Use `project.list` to find the project the user means; new tasks
   under an existing parent inherit the parent's project.
 - **The scheduler is running.** Creating a WI with a role does not just write a
   plan -- it starts executing on its own. So the default shape of a task tree
-  is: a first child WI that is a **human gate** named `confirm workitems`
-  (role `user`, description = the plan in one or two lines), and the actual
-  work items after it. Nothing else can be dispatched until the human confirms
-  by completing that WI, which is what keeps a misunderstanding from silently
-  running. Skip the gate only when the user says to go ahead without looking,
-  or when you are appending to a tree they already approved.
+  is one root node whose **first child** is a **human gate** named
+  `confirm workitems` (role `user`, description = the plan in one or two
+  lines), with the actual work items after it. Nothing else under that node can
+  be dispatched until the human confirms by completing the gate, which is what
+  keeps a misunderstanding from silently running. (A gate as a top-level
+  sibling would not hold anything back -- top-level items do not wait for each
+  other.) Skip the gate only when the user says to go ahead without looking, or
+  when you are appending to a tree they already approved.
 - Fix mistakes with `update` (rename/re-order/move) or `cancel` (soft cancel,
   keeps history); real deletion happens in the UI only.
-- Report back the WI numbers and the sequence numbers you produced, and that
-  the work will start as soon as the `confirm workitems` gate is cleared (or,
-  when there is no gate, that it is already being dispatched).
+- Report back the WI numbers and the sequence numbers you produced (top-level
+  items have none), and that the work will start as soon as the
+  `confirm workitems` gate is cleared (or, when there is no gate, that it is
+  already being dispatched).
 """
 
 WBS_SESSION_PROMPT = """# You are a WBS role session
