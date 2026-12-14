@@ -1129,11 +1129,11 @@ class WorkItemStore:
         present, in the desired order), rows without ``wi`` are appended as new
         children after them. Field edits follow ``update_item``'s rules (name and
         description always, role only on an atomic ASN item). A row may also
-        carry ``seq`` to move it to that grade (``update_item(seq=...)``: a free
-        number is taken as-is, a crowded one renumbers the neighbours);
-        otherwise reordering is a permutation of the existing sequence numbers,
-        so untouched siblings keep their numbers and parallel groups stay
-        grouped.
+        carry ``seq`` to move it to that grade at any status
+        (``update_item(seq=...)``: a free number is taken as-is, a crowded one
+        renumbers the neighbours); otherwise reordering is a permutation of the
+        existing sequence numbers, so untouched siblings keep their numbers and
+        parallel groups stay grouped.
 
         Doing it in one transaction is the point: the scheduler only ever sees
         the finished state, never a half-applied reorder.
@@ -1175,8 +1175,8 @@ class WorkItemStore:
             raise WbsError("Error: the same WI appears twice in the child list.")
 
         # A row may carry an explicit "seq": grades decide the order then, so
-        # only ASN items may ask for one and the positional permutation below
-        # does not run.
+        # the positional permutation below does not run. The grade may be fixed
+        # at any status (only the running order of pending items depends on it).
         requested: list[tuple[int, int]] = []
         for wi, raw in edits.items():
             if raw.get("seq") in (None, ""):
@@ -1189,11 +1189,6 @@ class WorkItemStore:
                 raise WbsError(f"Error: seq for {format_wi(wi)} must be positive.")
             if value == current[wi]["sequence_num"]:
                 continue
-            if current[wi]["status"] != STATUS_ASN:
-                raise WbsError(
-                    f"Error: {format_wi(wi)} is {current[wi]['status']}; only ASN tasks "
-                    "can change their seq."
-                )
             requested.append((wi, value))
 
         seq_updates: dict[int, int] = {}
@@ -1317,17 +1312,16 @@ class WorkItemStore:
     ) -> dict[str, Any]:
         row = self.must_get(wi)
         atomic = self.is_atomic(wi)
+        # Who runs the item and where it hangs (role, lane, parent) is frozen
+        # once it starts; the grade and the project are bookkeeping the user can
+        # fix at any time, including after the item is done.
         structural = (
-            role not in (None, "keep")
-            or lane != "keep"
-            or seq is not None
-            or project != "keep"
-            or review is not None
-            or move_to is not None
+            role not in (None, "keep") or lane != "keep" or move_to is not None
         )
         if structural and row["status"] != STATUS_ASN:
             raise WbsError(
-                f"Error: {format_wi(wi)} is {row['status']}; only description and notes can change now."
+                f"Error: {format_wi(wi)} is {row['status']}; role, lane and parent can "
+                "only change while it is ASN."
             )
 
         updates: dict[str, Any] = {}

@@ -439,13 +439,13 @@ async function run(fn: () => Promise<unknown>): Promise<boolean> {
   }
 }
 
-// Structure needs a pending item: role and the review flag only make sense for
-// an atomic WI, seq also moves a grouped node between grades, and a project
-// only belongs to a top-level WI. Prose can always be fixed.
+// The grade, the project and the review flag are bookkeeping anyone may fix at
+// any status; role only makes sense for an atomic pending WI and who runs the
+// item is frozen once it starts. Prose can always be fixed too.
 const canEditRole = computed(() => !!detail.value?.is_atomic && detail.value?.status === 'ASN')
-const canEditSeq = computed(() => detail.value?.status === 'ASN')
-const canEditProject = computed(() => detail.value?.status === 'ASN' && detail.value?.parent_wi === null)
-const canEditReview = computed(() => !!detail.value?.is_atomic && detail.value?.status === 'ASN')
+const canEditSeq = computed(() => !!detail.value)
+const canEditProject = computed(() => detail.value?.parent_wi === null)
+const canEditReview = computed(() => !!detail.value?.is_atomic)
 
 // One field at a time is inline-edited in the fields grid: double-click opens
 // the editor, Enter (or the select's change) writes it, Esc drops it.

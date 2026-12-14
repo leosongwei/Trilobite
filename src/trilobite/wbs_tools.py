@@ -222,7 +222,8 @@ COMMANDS: dict[str, Command] = {
             ("dry_run", "bool", "preview, nothing is written"),
         ],
         notes=[
-            "only ASN items can change structure; WRK/closed may only change description",
+            "role/lane/move_to need an ASN item; name, description, seq, project and "
+            "review can change at any status",
             "depends_on is a DAG on top of the tree: a WI runs only after every listed WI is closed",
             "a dependency that would close a cycle is rejected",
         ],

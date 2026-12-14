@@ -38,7 +38,7 @@
         :class="{ parallel: row.item.parallel_peers.length > 0, touched: rowDirty(row) }"
         @click="openRow(row)"
       >
-        <div class="ct-cell" :class="{ dirty: seqDirty(row), locked: !seqEditable(row.item) }">
+        <div class="ct-cell" :class="{ dirty: seqDirty(row) }">
           <template v-if="isEditing(row, 'seq')">
             <input
               :ref="focusEditor"
@@ -56,7 +56,7 @@
           <span
             v-else
             class="ct-value mono"
-            :title="seqEditable(row.item) ? 'Double-click to change the sequence number' : ''"
+            title="Double-click to change the sequence number"
             @dblclick.stop="startSeqCell(row)"
           >
             <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="Parallel with tasks of the same seq">∥</span>{{ row.seq }}
@@ -327,17 +327,11 @@ function startCell(row: LiveRow, field: Field) {
   temp.value = row[field]
 }
 
-/** A grade is structure: only a task that has not started may change it. */
-function seqEditable(item: WbsItem): boolean {
-  return item.status === 'ASN'
-}
-
 function seqDirty(row: LiveRow): boolean {
-  return seqEditable(row.item) && row.seq.trim() !== String(row.item.sequence_num)
+  return row.seq.trim() !== String(row.item.sequence_num)
 }
 
 function startSeqCell(row: LiveRow) {
-  if (!seqEditable(row.item)) return
   editing.value = { wi: row.item.wi_number, field: 'seq' }
   temp.value = row.seq
 }
