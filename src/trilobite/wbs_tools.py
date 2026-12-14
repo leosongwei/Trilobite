@@ -210,6 +210,7 @@ COMMANDS: dict[str, Command] = {
             ("lane", "str", "new lane (empty string clears it back to the role)"),
             ("seq", "int", "new sequence number (siblings renumber when needed)"),
             ("project", "str", "project for a top-level WI (children follow)"),
+            ("review", "bool", "true = this atomic WI is closed by pass/reject, false = plain task"),
             (
                 "depends_on",
                 "list",
@@ -221,7 +222,8 @@ COMMANDS: dict[str, Command] = {
             ("dry_run", "bool", "preview, nothing is written"),
         ],
         notes=[
-            "only ASN items can change structure; WRK/closed may only change description",
+            "role/lane/move_to need an ASN item; name, description, seq, project and "
+            "review can change at any status",
             "depends_on is a DAG on top of the tree: a WI runs only after every listed WI is closed",
             "a dependency that would close a cycle is rejected",
         ],
@@ -766,6 +768,7 @@ def _update_fields(ctx: ToolContext, command: Command, args: dict[str, Any]) -> 
         lane=lane,
         seq=args.get("seq"),
         project=args.get("project", "keep") if "project" in args else "keep",
+        review=_flag(args.get("review")) if "review" in args else None,
         move_to=args.get("move_to"),
         place=str(args.get("place") or "end"),
         anchor=args.get("anchor"),

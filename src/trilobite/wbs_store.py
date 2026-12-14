@@ -99,6 +99,13 @@ def _clean_text(value: Any, field: str, limit: int) -> str:
     return text
 
 
+def _as_bool(value: Any) -> bool:
+    """Accept the shapes a flag arrives in: JSON true/false or "yes"/"no"."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
 class WorkItemStore:
     """All reads/writes of the work-item tree."""
 
@@ -1121,9 +1128,12 @@ class WorkItemStore:
         rows carrying ``wi`` are the existing children (every one of them must be
         present, in the desired order), rows without ``wi`` are appended as new
         children after them. Field edits follow ``update_item``'s rules (name and
-        description always, role only on an atomic ASN item), and reordering is a
-        permutation of the existing sequence numbers, so untouched siblings keep
-        their numbers and parallel groups stay grouped.
+        description always, role only on an atomic ASN item). A row may also
+        carry ``seq`` to move it to that grade at any status
+        (``update_item(seq=...)``: a free number is taken as-is, a crowded one
+        renumbers the neighbours); otherwise reordering is a permutation of the
+        existing sequence numbers, so untouched siblings keep their numbers and
+        parallel groups stay grouped.
 
         Doing it in one transaction is the point: the scheduler only ever sees
         the finished state, never a half-applied reorder.
@@ -1164,18 +1174,54 @@ class WorkItemStore:
         if len(order) != len(set(order)):
             raise WbsError("Error: the same WI appears twice in the child list.")
 
-        # Reordering is a permutation of the numbers already in use, so no
-        # unrelated sibling gets renumbered.
-        targets = sorted(current[wi]["sequence_num"] for wi in order)
+        # A row may carry an explicit "seq": grades decide the order then, so
+        # the positional permutation below does not run. The grade may be fixed
+        # at any status (only the running order of pending items depends on it).
+        requested: list[tuple[int, int]] = []
+        for wi, raw in edits.items():
+            if raw.get("seq") in (None, ""):
+                continue
+            try:
+                value = int(raw["seq"])
+            except (TypeError, ValueError):
+                raise WbsError(f"Error: seq for {format_wi(wi)} is not a number.")
+            if value <= 0:
+                raise WbsError(f"Error: seq for {format_wi(wi)} must be positive.")
+            if value == current[wi]["sequence_num"]:
+                continue
+            requested.append((wi, value))
+
         seq_updates: dict[int, int] = {}
-        for wi, target in zip(order, targets):
-            if current[wi]["sequence_num"] != target:
-                if current[wi]["status"] != STATUS_ASN:
-                    raise WbsError(
-                        f"Error: {format_wi(wi)} is {current[wi]['status']}; only ASN tasks "
-                        "can be reordered."
-                    )
-                seq_updates[wi] = target
+        if requested:
+            plan = {wi: row["sequence_num"] for wi, row in current.items()}
+            for wi, value in requested:
+                siblings = [
+                    {"wi_number": other, "sequence_num": seq}
+                    for other, seq in plan.items()
+                    if other != wi
+                ]
+                siblings.sort(key=lambda row: (row["sequence_num"], row["wi_number"]))
+                groups = self._group_rows(siblings)
+                index = sum(1 for group in groups if group["seq"] < value)
+                new_seq, renumber = self._plan_position(groups, index, wi, requested=value)
+                for change in renumber:
+                    plan[change["wi_number"]] = change["sequence_num"]
+                plan[wi] = new_seq
+            seq_updates = {
+                wi: seq for wi, seq in plan.items() if seq != current[wi]["sequence_num"]
+            }
+        else:
+            # Reordering is a permutation of the numbers already in use, so no
+            # unrelated sibling gets renumbered.
+            targets = sorted(current[wi]["sequence_num"] for wi in order)
+            for wi, target in zip(order, targets):
+                if current[wi]["sequence_num"] != target:
+                    if current[wi]["status"] != STATUS_ASN:
+                        raise WbsError(
+                            f"Error: {format_wi(wi)} is {current[wi]['status']}; only ASN tasks "
+                            "can be reordered."
+                        )
+                    seq_updates[wi] = target
 
         field_updates: dict[int, dict[str, Any]] = {}
         for wi, raw in edits.items():
@@ -1257,6 +1303,7 @@ class WorkItemStore:
         lane: Any = "keep",
         seq: Any = None,
         project: Any = "keep",
+        review: bool | None = None,
         move_to: Any = None,
         place: str = "end",
         anchor: int | None = None,
@@ -1265,16 +1312,16 @@ class WorkItemStore:
     ) -> dict[str, Any]:
         row = self.must_get(wi)
         atomic = self.is_atomic(wi)
+        # Who runs the item and where it hangs (role, lane, parent) is frozen
+        # once it starts; the grade and the project are bookkeeping the user can
+        # fix at any time, including after the item is done.
         structural = (
-            role not in (None, "keep")
-            or lane != "keep"
-            or seq is not None
-            or project != "keep"
-            or move_to is not None
+            role not in (None, "keep") or lane != "keep" or move_to is not None
         )
         if structural and row["status"] != STATUS_ASN:
             raise WbsError(
-                f"Error: {format_wi(wi)} is {row['status']}; only description and notes can change now."
+                f"Error: {format_wi(wi)} is {row['status']}; role, lane and parent can "
+                "only change while it is ASN."
             )
 
         updates: dict[str, Any] = {}
@@ -1298,6 +1345,12 @@ class WorkItemStore:
             if not atomic:
                 raise WbsError(f"Error: {format_wi(wi)} has children, so it cannot have a lane.")
             updates["lane"] = _clean_lane(lane)
+        if review is not None:
+            if not atomic:
+                raise WbsError(
+                    f"Error: {format_wi(wi)} has children, so it cannot be a review WI."
+                )
+            updates["is_review_wi"] = 1 if _as_bool(review) else 0
 
         target_role = updates.get("role", row["role"])
         if atomic and target_role:

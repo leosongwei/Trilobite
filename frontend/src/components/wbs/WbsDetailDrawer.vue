@@ -37,8 +37,48 @@
         <section class="block">
           <div class="fields">
             <div class="field"><label>Role</label><span>{{ detail.role || '-' }}</span></div>
-            <div class="field"><label>Seq</label><span class="mono">{{ detail.sequence_num }}</span></div>
-            <div class="field"><label>Project</label><span>{{ detail.project_name || '-' }}</span></div>
+            <div class="field">
+              <label>Seq</label>
+              <input
+                v-if="editingField === 'seq'"
+                ref="fieldEditor"
+                v-model="draft"
+                class="edit-input tiny"
+                type="number"
+                min="1"
+                @keydown.enter.prevent="commitField"
+                @keydown.esc.prevent="cancelField"
+                @blur="commitField"
+              />
+              <span
+                v-else
+                class="mono"
+                :class="{ 'field-edit': canEditSeq }"
+                :title="canEditSeq ? 'Double-click to change the sequence number' : ''"
+                @dblclick="canEditSeq && startField('seq', String(detail.sequence_num))"
+              >{{ detail.sequence_num }}</span>
+            </div>
+            <div class="field">
+              <label>Project</label>
+              <select
+                v-if="editingField === 'project'"
+                ref="fieldEditor"
+                v-model="draft"
+                class="edit-input"
+                @change="commitField"
+                @keydown.esc.prevent="cancelField"
+                @blur="cancelField"
+              >
+                <option value="" disabled>Select project</option>
+                <option v-for="p in state.wbs.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
+              </select>
+              <span
+                v-else
+                :class="{ 'field-edit': canEditProject }"
+                :title="canEditProject ? 'Double-click to move the tree to another project' : ''"
+                @dblclick="canEditProject && startField('project', detail.project_id ?? '')"
+              >{{ detail.project_name || '-' }}</span>
+            </div>
             <div class="field"><label>Created</label><span class="mono">{{ fmtTime(detail.create_time) }}</span></div>
             <div class="field"><label>Started</label><span class="mono">{{ fmtTime(detail.start_time) }}</span></div>
             <div class="field"><label>Complete</label><span class="mono">{{ fmtTime(detail.complete_time) }}</span></div>
@@ -58,7 +98,24 @@
             <div class="field"><label>Atomic</label><span>{{ detail.is_atomic ? 'Yes' : 'No' }}</span></div>
             <div class="field">
               <label>Review WI</label>
-              <span>{{ detail.is_review_wi ? `Yes${detail.review_result ? ` (${detail.review_result})` : ''}` : 'No' }}</span>
+              <select
+                v-if="editingField === 'review'"
+                ref="fieldEditor"
+                v-model="draft"
+                class="edit-input"
+                @change="commitField"
+                @keydown.esc.prevent="cancelField"
+                @blur="cancelField"
+              >
+                <option value="yes">Yes</option>
+                <option value="no">No</option>
+              </select>
+              <span
+                v-else
+                :class="{ 'field-edit': canEditReview }"
+                :title="canEditReview ? 'Double-click to make this a review WI (or a plain task)' : ''"
+                @dblclick="canEditReview && startField('review', detail.is_review_wi ? 'yes' : 'no')"
+              >{{ detail.is_review_wi ? `Yes${detail.review_result ? ` (${detail.review_result})` : ''}` : 'No' }}</span>
             </div>
           </div>
           <div v-if="detail.last_error" class="last-error">{{ detail.last_error }}</div>
@@ -80,9 +137,9 @@
             <textarea v-model="form.description" class="edit-area" maxlength="2000" rows="4" placeholder="Description"></textarea>
             <!-- Name and description are always editable; role and seq are
                  structure, which only a pending item may change. -->
-            <div v-if="canEditStructure" class="edit-row">
-              <input v-model="form.role" class="edit-input small" placeholder="Role" />
-              <input v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="Seq" />
+            <div v-if="canEditRole || canEditSeq" class="edit-row">
+              <input v-if="canEditRole" v-model="form.role" class="edit-input small" placeholder="Role" />
+              <input v-if="canEditSeq" v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="Seq" />
             </div>
           </template>
           <div
@@ -236,7 +293,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { WbsItem } from '../../types'
 import type { WbsUpdateBody } from '../../api'
 import { useStore } from '../../store'
@@ -274,6 +331,10 @@ const detail = ref<WbsItem | null>(null)
 const busy = ref(false)
 const error = ref('')
 const editing = ref(false)
+/** Which field of the fields grid is inline-edited right now, and its draft. */
+const editingField = ref<'seq' | 'project' | 'review' | null>(null)
+const draft = ref('')
+const fieldEditor = ref<HTMLInputElement | HTMLSelectElement | null>(null)
 const comment = ref('')
 const moving = ref<number | null>(null)
 const WIDTH_KEY = 'trilobite.wbs.drawer-width'
@@ -340,6 +401,7 @@ watch(
     // the same item must not wipe a half-typed comment.
     if (previous !== wi?.wi_number) {
       editing.value = false
+      editingField.value = null
       moving.value = null
       error.value = ''
       comment.value = ''
@@ -377,10 +439,52 @@ async function run(fn: () => Promise<unknown>): Promise<boolean> {
   }
 }
 
-// Structure (role / seq) needs a pending item; prose can always be fixed.
-const canEditStructure = computed(
-  () => !!detail.value?.is_atomic && detail.value?.status === 'ASN',
-)
+// The grade, the project and the review flag are bookkeeping anyone may fix at
+// any status; role only makes sense for an atomic pending WI and who runs the
+// item is frozen once it starts. Prose can always be fixed too.
+const canEditRole = computed(() => !!detail.value?.is_atomic && detail.value?.status === 'ASN')
+const canEditSeq = computed(() => !!detail.value)
+const canEditProject = computed(() => detail.value?.parent_wi === null)
+const canEditReview = computed(() => !!detail.value?.is_atomic)
+
+// One field at a time is inline-edited in the fields grid: double-click opens
+// the editor, Enter (or the select's change) writes it, Esc drops it.
+function startField(field: 'seq' | 'project' | 'review', value: string) {
+  draft.value = value
+  editingField.value = field
+  nextTick(() => fieldEditor.value?.focus())
+}
+
+function cancelField() {
+  editingField.value = null
+}
+
+async function commitField() {
+  const d = detail.value
+  const field = editingField.value
+  if (!d || !field) return
+  const body: WbsUpdateBody = {}
+  if (field === 'seq') {
+    const value = Math.round(Number(draft.value))
+    if (!Number.isFinite(value) || value <= 0) {
+      error.value = 'Seq must be a positive number'
+      return
+    }
+    if (value !== d.sequence_num) body.sequence_num = value
+  } else if (field === 'project') {
+    if (!draft.value || draft.value === d.project_id) {
+      cancelField()
+      return
+    }
+    body.project_id = draft.value
+  } else {
+    const review = draft.value === 'yes'
+    if (review !== d.is_review_wi) body.review = review
+  }
+  editingField.value = null
+  if (!Object.keys(body).length) return
+  if (await run(() => patchWbsItem(d.wi_number, body))) await refresh()
+}
 
 const isUserTodo = computed(
   () => detail.value?.role === 'user' && detail.value?.status === 'ASN',
@@ -410,10 +514,8 @@ async function saveEdit() {
     return
   }
   const body: WbsUpdateBody = { name: form.name.trim(), description: form.description }
-  if (canEditStructure.value) {
-    body.role = form.role.trim()
-    if (form.sequence_num !== d.sequence_num) body.sequence_num = form.sequence_num
-  }
+  if (canEditRole.value) body.role = form.role.trim()
+  if (canEditSeq.value && form.sequence_num !== d.sequence_num) body.sequence_num = form.sequence_num
   if (await run(() => patchWbsItem(d.wi_number, body))) editing.value = false
 }
 
@@ -742,6 +844,16 @@ const lineageNodes = computed<WbsItem[]>(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Double-click to change: the dashed underline is the only affordance, so the
+   grid of timestamps stays quiet. */
+.field span.field-edit {
+  cursor: text;
+  border-bottom: 1px dashed var(--border-strong);
+}
+.field span.field-edit:hover {
+  color: var(--text-bright);
+  border-bottom-color: var(--accent-soft);
 }
 .last-error {
   margin-top: 8px;
