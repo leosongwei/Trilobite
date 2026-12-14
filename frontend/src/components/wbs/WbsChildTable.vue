@@ -36,7 +36,6 @@
         :key="row.item.wi_number"
         class="ct-row live-row"
         :class="{ parallel: row.item.parallel_peers.length > 0, touched: rowDirty(row) }"
-        @click="rowClick(row)"
       >
         <div class="ct-cell" :class="{ dirty: seqDirty(row) }">
           <template v-if="isEditing(row, 'seq')">
@@ -66,7 +65,12 @@
           v-for="field in FIELDS"
           :key="field"
           class="ct-cell"
-          :class="{ dirty: cellDirty(row, field), locked: field === 'role' && !roleEditable(row.item) }"
+          :class="{
+            dirty: cellDirty(row, field),
+            locked: field === 'role' && !roleEditable(row.item),
+            name: field === 'name',
+          }"
+          @click="field === 'name' && !isEditing(row, field) && rowClick(row)"
         >
           <template v-if="isEditing(row, field)">
             <input
@@ -455,8 +459,8 @@ const dirty = computed(() => {
 })
 
 /**
- * Clicking a row opens that WI -- but never while the table has unsaved edits,
- * which would throw them away.
+ * Clicking a row's name opens that WI -- but never while the table has unsaved
+ * edits, which would throw them away.
  */
 function openRow(row: LiveRow) {
   if (dirty.value) return
@@ -620,6 +624,13 @@ defineExpose({ errors })
 }
 .ct-cell.dirty {
   border-color: var(--amber);
+}
+/* The name is the only way into the child WI, so it reads as a link. */
+.ct-cell.name {
+  cursor: pointer;
+}
+.ct-cell.name .ct-value {
+  cursor: pointer;
 }
 .ct-value {
   overflow: hidden;
