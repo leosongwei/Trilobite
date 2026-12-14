@@ -60,11 +60,13 @@
               <span class="bracket">[</span>
               <span v-for="(f, fi) in preset" :key="fi" class="chip chip-preset">{{ chipLabel(f) }}</span>
               <button
-                class="preset-act"
+                class="preset-act apply"
                 title="Apply this preset (replaces the current filter group)"
                 @click="applyPreset(pi)"
-              >✅</button>
-              <button class="preset-act" title="Delete this preset" @click="deletePreset(pi)">❌</button>
+              ><span class="ms ms-check"></span></button>
+              <button class="preset-act" title="Delete this preset" @click="deletePreset(pi)">
+                <span class="ms ms-close"></span>
+              </button>
               <span class="bracket">]</span>
             </span>
           </div>
@@ -99,12 +101,12 @@
             </div>
             <span class="count">{{ filtered.length }} / {{ state.wbs.items.length }}</span>
             <button
-              class="btn save-preset"
+              class="save-preset"
               :disabled="!filters.length || presetSaved"
               :title="presetSaved ? 'This filter group is already a preset' : 'Save the current filter group as a preset'"
               @click="savePreset"
             >
-              Save preset
+              <span class="ms ms-save"></span>
             </button>
           </div>
         </div>
@@ -672,15 +674,38 @@ function reject(wi: number) {
 .preset-act {
   background: none;
   border: none;
-  color: inherit;
+  color: var(--text-ghost);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 14px;
   line-height: 1;
   padding: 0 1px;
-  opacity: 0.7;
+  display: inline-flex;
+  align-items: center;
+}
+.preset-act.apply {
+  color: var(--green, #4caf72);
 }
 .preset-act:hover {
-  opacity: 1;
+  filter: brightness(1.3);
+}
+.save-preset {
+  background: var(--bg-widget);
+  border: 1px solid var(--border-widget);
+  color: var(--text-muted);
+  border-radius: 3px;
+  padding: 2px 5px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+.save-preset:hover:not(:disabled) {
+  color: var(--accent);
+}
+.save-preset:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .chip.chip-preset {
   background: var(--bg-inset);
