@@ -587,7 +587,7 @@ defineExpose({ errors })
   align-items: center;
 }
 .ct-grid.live .ct-row {
-  grid-template-columns: 74px minmax(0, 0.9fr) minmax(0, 1.2fr) 84px 34px 64px 52px 78px;
+  grid-template-columns: 92px minmax(0, 0.9fr) minmax(0, 1.2fr) 84px 34px 64px 52px 78px;
 }
 .ct-row.ct-labels span {
   font-size: 11px;
@@ -637,6 +637,11 @@ defineExpose({ errors })
 .ct-editor {
   flex: 1;
   min-width: 0;
+}
+/* The seq editor shares a narrow cell with the ✅/↩ buttons. */
+.ct-editor.mono {
+  text-align: center;
+  padding: 2px 3px;
 }
 .ct-ok,
 .ct-undo {
@@ -799,7 +804,7 @@ defineExpose({ errors })
     overflow-x: auto;
   }
   .ct-row {
-    min-width: 660px;
+    min-width: 680px;
   }
 }
 </style>
