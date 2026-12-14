@@ -1152,10 +1152,10 @@ class WorkItemStore:
         children after them. Field edits follow ``update_item``'s rules (name and
         description always, role only on an atomic ASN item). A row may also
         carry ``seq`` to move it to that grade at any status
-        (``update_item(seq=...)``: a free number is taken as-is, a crowded one
-        renumbers the neighbours); otherwise reordering is a permutation of the
-        existing sequence numbers, so untouched siblings keep their numbers and
-        parallel groups stay grouped.
+        (``update_item(seq=...)``: the number is taken as-is, a grade another
+        sibling already holds is joined); otherwise reordering is a permutation
+        of the existing sequence numbers, so untouched siblings keep their
+        numbers and parallel groups stay grouped.
 
         Doing it in one transaction is the point: the scheduler only ever sees
         the finished state, never a half-applied reorder.
@@ -1492,20 +1492,21 @@ class WorkItemStore:
     ) -> tuple[int, list[dict]]:
         """Pick a sequence number for ``wi`` inserted at group ``index``.
 
+        ``requested`` is honoured verbatim: a free number becomes a new grade,
+        an existing one joins that grade (same seq = parallel group). Only a
+        positional insert (``requested is None``) may have to renumber the list.
+
         Returns ``(sequence_num, renumber_changes)``; the caller applies the
         changes (the WI's own number included) inside its transaction.
         """
+        if requested is not None:
+            return requested, []
         previous = groups[index - 1]["seq"] if index > 0 else 0
         following = groups[index]["seq"] if index < len(groups) else None
-        if requested is not None and requested > previous and (
-            following is None or requested < following
-        ):
-            return requested, []
-        if requested is None:
-            if following is None:
-                return previous + SEQ_STEP, []
-            if following - previous > 1:
-                return (previous + following) // 2, []
+        if following is None:
+            return previous + SEQ_STEP, []
+        if following - previous > 1:
+            return (previous + following) // 2, []
         changes: list[dict] = []
         entries: list[dict] = []
         for i, group in enumerate(groups):

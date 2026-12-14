@@ -348,7 +348,7 @@ function placeBySeq(row: LiveRow) {
   const rest = live.value.filter((other) => other !== row)
   const grade = Number(row.seq)
   const index = rest.findIndex(
-    (other) => (seqDirty(other) ? Number(other.seq) : other.item.sequence_num ?? 0) > grade,
+    (other) => (seqDirty(other) ? Number(other.seq) : other.item.sequence_num ?? 0) >= grade,
   )
   rest.splice(index === -1 ? rest.length : index, 0, row)
   live.value = rest

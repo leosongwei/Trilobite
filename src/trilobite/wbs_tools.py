@@ -219,8 +219,8 @@ COMMANDS: dict[str, Command] = {
             (
                 "seq",
                 "int",
-                "new sequence number under its parent (siblings renumber when needed; "
-                "top-level WIs have no seq)",
+                "new sequence number under its parent (a number a sibling already has is "
+                "joined, so the two run in parallel; top-level WIs have no seq)",
             ),
             ("project", "str", "project for a top-level WI (children follow)"),
             ("review", "bool", "true = this atomic WI is closed by pass/reject, false = plain task"),
