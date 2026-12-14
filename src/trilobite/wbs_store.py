@@ -540,6 +540,18 @@ class WorkItemStore:
         for group in children.values():
             group.sort(key=lambda r: (r["sequence_num"] or 0, r["wi_number"]))
 
+        def channel(row: dict) -> tuple:
+            """Which serialization channel a node belongs to.
+
+            Siblings only queue up when they land in the same channel, i.e. the
+            same lane (the role, unless a lane is set). A grouping node has no
+            role and no lane, so it counts as a role of its own and shares a
+            channel with nobody.
+            """
+            if row["wi_number"] in children:
+                return ("group", row["wi_number"])
+            return ("lane", _lane_of(row))
+
         def prereq_ok(node: dict) -> bool:
             if node["parent_wi"] is None:
                 # Top-level items carry no sequence number: they are independent.
@@ -553,14 +565,8 @@ class WorkItemStore:
                     continue
                 if sib["sequence_num"] > node["sequence_num"]:
                     continue
-                # same parallel group: only the same lane is ordered
-                # (a grouping node has no lane, so nothing serializes it)
-                if (
-                    node["role"]
-                    and sib["role"]
-                    and _lane_of(sib) == _lane_of(node)
-                    and sib["wi_number"] < node["wi_number"]
-                ):
+                # same grade: only the same channel is ordered
+                if channel(sib) == channel(node) and sib["wi_number"] < node["wi_number"]:
                     if sib["status"] not in TERMINAL:
                         return False
             return True
