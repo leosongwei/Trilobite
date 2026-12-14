@@ -1198,6 +1198,7 @@ class WbsUpdateRequest(BaseModel):
     lane: str | None = None
     sequence_num: int | None = None
     project_id: str | None = None
+    review: bool | None = None
     move_to: int | None = None
     place: str | None = None
     anchor: int | None = None
@@ -1515,6 +1516,7 @@ async def wbs_update_item(wi: str, req: WbsUpdateRequest):
             lane=req.lane if req.lane is not None else "keep",
             seq=req.sequence_num,
             project=req.project_id if req.project_id is not None else "keep",
+            review=req.review,
             dry_run=req.dry_run,
             author="user",
         )

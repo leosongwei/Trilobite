@@ -210,6 +210,7 @@ COMMANDS: dict[str, Command] = {
             ("lane", "str", "new lane (empty string clears it back to the role)"),
             ("seq", "int", "new sequence number (siblings renumber when needed)"),
             ("project", "str", "project for a top-level WI (children follow)"),
+            ("review", "bool", "true = this atomic WI is closed by pass/reject, false = plain task"),
             (
                 "depends_on",
                 "list",
@@ -766,6 +767,7 @@ def _update_fields(ctx: ToolContext, command: Command, args: dict[str, Any]) -> 
         lane=lane,
         seq=args.get("seq"),
         project=args.get("project", "keep") if "project" in args else "keep",
+        review=_flag(args.get("review")) if "review" in args else None,
         move_to=args.get("move_to"),
         place=str(args.get("place") or "end"),
         anchor=args.get("anchor"),

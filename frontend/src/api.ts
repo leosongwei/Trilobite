@@ -498,6 +498,7 @@ export interface WbsUpdateBody {
   lane?: string
   sequence_num?: number
   project_id?: string
+  review?: boolean
   dry_run?: boolean
 }
 

@@ -38,9 +38,30 @@
         :class="{ parallel: row.item.parallel_peers.length > 0, touched: rowDirty(row) }"
         @click="openRow(row)"
       >
-        <span class="mono ct-dim">
-          <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="Parallel with tasks of the same seq">∥</span>{{ row.item.sequence_num }}
-        </span>
+        <div class="ct-cell" :class="{ dirty: seqDirty(row), locked: !seqEditable(row.item) }">
+          <template v-if="isEditing(row, 'seq')">
+            <input
+              :ref="focusEditor"
+              v-model="temp"
+              class="input small ct-editor mono"
+              type="number"
+              min="1"
+              @click.stop
+              @keydown.enter.prevent="confirmCell"
+              @keydown.esc.prevent="cancelCell"
+            />
+            <button class="ct-ok" title="Confirm this cell's edit" @click.stop="confirmCell"><span class="ms ms-check"></span></button>
+            <button class="ct-undo" title="Discard this cell's edit" @click.stop="cancelCell"><span class="ms ms-back"></span></button>
+          </template>
+          <span
+            v-else
+            class="ct-value mono"
+            :title="seqEditable(row.item) ? 'Double-click to change the sequence number' : ''"
+            @dblclick.stop="startSeqCell(row)"
+          >
+            <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="Parallel with tasks of the same seq">∥</span>{{ row.seq }}
+          </span>
+        </div>
         <div
           v-for="field in FIELDS"
           :key="field"
@@ -217,6 +238,8 @@ interface LiveRow {
   name: string
   description: string
   role: string
+  /** Draft grade, as typed; the table writes it back only on Save. */
+  seq: string
   touched: boolean
 }
 
@@ -259,7 +282,7 @@ const isLive = computed(() => props.existing.length > 0)
 const live = ref<LiveRow[]>([])
 
 /** Editable cells of an existing row; each one commits on its own ✅. */
-type Field = 'name' | 'description' | 'role'
+type Field = 'name' | 'description' | 'role' | 'seq'
 const FIELDS: Field[] = ['name', 'description', 'role']
 
 const editing = ref<{ wi: number; field: Field } | null>(null)
@@ -304,6 +327,33 @@ function startCell(row: LiveRow, field: Field) {
   temp.value = row[field]
 }
 
+/** A grade is structure: only a task that has not started may change it. */
+function seqEditable(item: WbsItem): boolean {
+  return item.status === 'ASN'
+}
+
+function seqDirty(row: LiveRow): boolean {
+  return seqEditable(row.item) && row.seq.trim() !== String(row.item.sequence_num)
+}
+
+function startSeqCell(row: LiveRow) {
+  if (!seqEditable(row.item)) return
+  editing.value = { wi: row.item.wi_number, field: 'seq' }
+  temp.value = row.seq
+}
+
+/** A changed grade moves that row to its new place right away, so the table
+ *  keeps reading top-to-bottom as the order the tasks will run in. */
+function placeBySeq(row: LiveRow) {
+  const rest = live.value.filter((other) => other !== row)
+  const grade = Number(row.seq)
+  const index = rest.findIndex(
+    (other) => (seqDirty(other) ? Number(other.seq) : other.item.sequence_num) > grade,
+  )
+  rest.splice(index === -1 ? rest.length : index, 0, row)
+  live.value = rest
+}
+
 function findRow(wi: number): LiveRow | undefined {
   return live.value.find((row) => row.item.wi_number === wi)
 }
@@ -313,8 +363,14 @@ function confirmCell() {
   const target = editing.value
   if (target) {
     const row = findRow(target.wi)
-    if (row) row[target.field] = temp.value
-    if (row && target.field === 'name' && !temp.value.trim()) row.name = row.item.name
+    if (row && target.field === 'seq') {
+      // An empty or non-positive grade falls back to the number on the server.
+      row.seq = Number(temp.value) > 0 ? String(Math.round(Number(temp.value))) : String(row.item.sequence_num)
+      if (seqDirty(row)) placeBySeq(row)
+    } else if (row) {
+      row[target.field] = temp.value
+      if (target.field === 'name' && !temp.value.trim()) row.name = row.item.name
+    }
   }
   editing.value = null
 }
@@ -330,6 +386,7 @@ function seed(row: WbsItem): LiveRow {
     name: row.name,
     description: row.description ?? '',
     role: row.role ?? '',
+    seq: String(row.sequence_num),
     touched: false,
   }
 }
@@ -361,6 +418,7 @@ const errors = computed(() => {
   const out: string[] = []
   live.value.forEach((row, i) => {
     if (!row.name.trim()) out.push(`Row ${i + 1} is missing a name`)
+    if (seqDirty(row) && !(Number(row.seq) > 0)) out.push(`Row ${i + 1} needs a positive seq`)
   })
   rows.value.forEach((row, i) => {
     if (!row.name.trim()) out.push(`New subtask row ${i + 1} is missing a name`)
@@ -403,7 +461,7 @@ function openRow(row: LiveRow) {
 }
 
 function rowDirty(row: LiveRow): boolean {
-  return FIELDS.some((field) => cellDirty(row, field))
+  return seqDirty(row) || FIELDS.some((field) => cellDirty(row, field))
 }
 
 function roleEditable(item: WbsItem): boolean {
@@ -448,6 +506,7 @@ function payload(): Record<string, unknown>[] {
     name: row.name.trim(),
     description: row.description.trim(),
     ...(roleEditable(row.item) ? { role: row.role.trim() || 'user' } : {}),
+    ...(seqDirty(row) ? { seq: Number(row.seq) } : {}),
   }))
   for (const row of rows.value) {
     out.push({
@@ -511,7 +570,7 @@ defineExpose({ errors })
   align-items: center;
 }
 .ct-grid.live .ct-row {
-  grid-template-columns: 56px minmax(0, 0.9fr) minmax(0, 1.2fr) 84px 34px 64px 52px 78px;
+  grid-template-columns: 74px minmax(0, 0.9fr) minmax(0, 1.2fr) 84px 34px 64px 52px 78px;
 }
 .ct-row.ct-labels span {
   font-size: 11px;
