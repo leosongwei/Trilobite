@@ -554,7 +554,13 @@ class WorkItemStore:
                 if sib["sequence_num"] > node["sequence_num"]:
                     continue
                 # same parallel group: only the same lane is ordered
-                if _lane_of(sib) == _lane_of(node) and sib["wi_number"] < node["wi_number"]:
+                # (a grouping node has no lane, so nothing serializes it)
+                if (
+                    node["role"]
+                    and sib["role"]
+                    and _lane_of(sib) == _lane_of(node)
+                    and sib["wi_number"] < node["wi_number"]
+                ):
                     if sib["status"] not in TERMINAL:
                         return False
             return True
