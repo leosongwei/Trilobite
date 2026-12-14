@@ -299,10 +299,14 @@ const temp = ref('')
 const DOUBLE_CLICK_MS = 220
 let clickTimer: ReturnType<typeof setTimeout> | null = null
 onBeforeUnmount(cancelRowClick)
-/** The single open cell editor gets focus + its text selected. */
+/** The single open cell editor gets focus + its text selected. A function template
+ *  ref runs on every patch of the cell, so only a freshly mounted input takes it:
+ *  re-selecting on each keystroke would make the next digit replace the typed one. */
+let focusedEditor: HTMLInputElement | null = null
 function focusEditor(el: Element | ComponentPublicInstance | null) {
   const input = el as HTMLInputElement | null
-  if (!input) return
+  if (!input || input === focusedEditor) return
+  focusedEditor = input
   nextTick(() => {
     input.focus()
     input.select()
