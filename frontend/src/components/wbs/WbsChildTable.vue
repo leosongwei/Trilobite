@@ -36,7 +36,7 @@
         :key="row.item.wi_number"
         class="ct-row live-row"
         :class="{ parallel: row.item.parallel_peers.length > 0, touched: rowDirty(row) }"
-        @click="openRow(row)"
+        @click="rowClick(row)"
       >
         <div class="ct-cell" :class="{ dirty: seqDirty(row) }">
           <template v-if="isEditing(row, 'seq')">
@@ -227,7 +227,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from 'vue'
 import type { WbsItem } from '../../types'
 import WbsStatusBadge from './WbsStatusBadge.vue'
 import { emptyChildRow, type ChildRow } from './childRows'
@@ -287,6 +287,10 @@ const FIELDS: Field[] = ['name', 'description', 'role']
 
 const editing = ref<{ wi: number; field: Field } | null>(null)
 const temp = ref('')
+/** How long a lone click waits to find out whether it is half of a double click. */
+const DOUBLE_CLICK_MS = 220
+let clickTimer: ReturnType<typeof setTimeout> | null = null
+onBeforeUnmount(cancelRowClick)
 /** The single open cell editor gets focus + its text selected. */
 function focusEditor(el: Element | ComponentPublicInstance | null) {
   const input = el as HTMLInputElement | null
@@ -323,6 +327,7 @@ function cellDirty(row: LiveRow, field: Field): boolean {
 
 function startCell(row: LiveRow, field: Field) {
   if (field === 'role' && !roleEditable(row.item)) return
+  cancelRowClick()
   editing.value = { wi: row.item.wi_number, field }
   temp.value = row[field]
 }
@@ -332,6 +337,7 @@ function seqDirty(row: LiveRow): boolean {
 }
 
 function startSeqCell(row: LiveRow) {
+  cancelRowClick()
   editing.value = { wi: row.item.wi_number, field: 'seq' }
   temp.value = row.seq
 }
@@ -452,6 +458,23 @@ const dirty = computed(() => {
 function openRow(row: LiveRow) {
   if (dirty.value) return
   emit('select', row.item.wi_number)
+}
+
+/** The first click of a double click arrives as a plain click, so opening the
+ *  WI is held back for the double-click window: a cell edit (or a second
+ *  click) drops it, and a lone click still opens the row. */
+function rowClick(row: LiveRow) {
+  cancelRowClick()
+  clickTimer = setTimeout(() => {
+    clickTimer = null
+    openRow(row)
+  }, DOUBLE_CLICK_MS)
+}
+
+function cancelRowClick() {
+  if (clickTimer === null) return
+  clearTimeout(clickTimer)
+  clickTimer = null
 }
 
 function rowDirty(row: LiveRow): boolean {
