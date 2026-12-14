@@ -7,6 +7,7 @@
         class="tree-row"
         :class="{
           selected: row.item.wi_number === selected,
+          working: isWorking(row.item),
           todo: isTodo(row.item),
           attention: !!row.item.attention,
           leaf: !row.hasChildren,
@@ -179,6 +180,11 @@ const rows = computed<TreeRow[]>(() => {
 function isTodo(item: WbsItem): boolean {
   return item.role === 'user' && item.status !== 'CAN' && item.status !== 'CLS'
 }
+
+// Working or blocked on a human: the row gets the green highlight.
+function isWorking(item: WbsItem): boolean {
+  return item.status === 'WRK' || !!item.attention
+}
 </script>
 
 <style scoped>
@@ -200,8 +206,19 @@ function isTodo(item: WbsItem): boolean {
 .tree-row:hover {
   background: var(--bg-hover);
 }
+.tree-row.working {
+  background: var(--row-working-bg);
+}
 .tree-row.selected {
   background: var(--bg-selected);
+}
+/* Selected while working: the two highlights alternate as diagonal stripes. */
+.tree-row.working.selected {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--bg-selected) 0 6px,
+    var(--row-working-bg) 6px 12px
+  );
 }
 .tree-row.todo {
   border-left-color: var(--amber);

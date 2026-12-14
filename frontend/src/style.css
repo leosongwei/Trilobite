@@ -16,6 +16,7 @@
   --bg-input: #3c3c3c;
   --bg-input-hover: #4a4a4a;
   --bg-selected: #2a3a4a;
+  --row-working-bg: #24382b;
 
   /* borders */
   --border: #3c3c3c;
@@ -107,6 +108,7 @@
   --bg-input: #f3ecd9;
   --bg-input-hover: #eae1c6;
   --bg-selected: #e6d5a2;
+  --row-working-bg: #d9e2c6;
 
   /* borders */
   --border: #c9ba8e;

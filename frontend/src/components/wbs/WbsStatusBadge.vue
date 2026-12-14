@@ -55,14 +55,14 @@ const title = computed(() => {
   background: var(--bg-widget);
   color: var(--text-faint);
 }
+.status-badge.asn {
+  background: var(--chip-blue-bg);
+  color: var(--accent-soft);
+}
 .status-badge.wrk {
   background: var(--chip-green-bg);
   color: var(--success);
   animation: wbs-breathe 2.4s ease-in-out infinite;
-}
-.status-badge.cls {
-  background: var(--chip-blue-bg);
-  color: var(--accent-soft);
 }
 .status-badge.can {
   background: var(--chip-red-bg);
