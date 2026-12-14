@@ -123,8 +123,9 @@ trilobite   # entry point，启动 uvicorn（默认 127.0.0.1:2345）
 ## 项目管理
 
 注意：
-* 永远从远程更新master，基于新的master开分支，不要在master分支中编写代码。
+* 永远从远程更新master，基于最新的origin/master开分支，不要在master分支中编写代码。
 * 开发时，在你的/tmp中创建git worktree目录，不要动主目录，否则可能会影响其它session的工作！
+  - 阅读你worktree中的代码，不要阅读项目文件夹的代码，避免受到其他session干扰！
 * 一般来说我用trilobite开发trilobite，所以你其实就运行在这个trilobite里面，这个进程占据了2345端口，当功能开发完后你可以叫我来重启进程。
 * gh已经配备，可以查看github的issues和PRs。
 * 编辑完成后，记得创建github PR。
