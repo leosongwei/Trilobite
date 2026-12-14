@@ -53,14 +53,27 @@
             <button class="ct-ok" title="Confirm this cell's edit" @click.stop="confirmCell"><span class="ms ms-check"></span></button>
             <button class="ct-undo" title="Discard this cell's edit" @click.stop="cancelCell"><span class="ms ms-back"></span></button>
           </template>
-          <span
-            v-else
-            class="ct-value mono"
-            title="Double-click to change the sequence number"
-            @dblclick.stop="startSeqCell(row)"
-          >
-            <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="Parallel with tasks of the same seq">∥</span>{{ row.seq }}
-          </span>
+          <template v-else>
+            <span
+              class="ct-value mono"
+              title="Double-click to change the sequence number"
+              @dblclick.stop="startSeqCell(row)"
+            >
+              <span v-if="row.item.parallel_peers.length" class="ct-parallel" title="Parallel with tasks of the same seq">∥</span>{{ row.seq }}
+            </span>
+            <!-- Reordering lives next to the seq it changes. -->
+            <template v-if="canReorder && row.item.status === 'ASN'">
+              <button class="ct-btn" title="Move up" :disabled="busy || i === 0" @click.stop="moveRow(i, -1)">↑</button>
+              <button
+                class="ct-btn"
+                title="Move down"
+                :disabled="busy || i === live.length - 1"
+                @click.stop="moveRow(i, 1)"
+              >
+                ↓
+              </button>
+            </template>
+          </template>
         </div>
         <div
           v-for="field in FIELDS"
@@ -112,20 +125,15 @@
           <span v-else class="ct-dim">-</span>
         </span>
         <span class="ct-actions">
-          <template v-if="canReorder && row.item.status === 'ASN'">
-            <button class="ct-btn" title="Move up" :disabled="busy || i === 0" @click.stop="moveRow(i, -1)">↑</button>
-            <button
-              class="ct-btn"
-              title="Move down"
-              :disabled="busy || i === live.length - 1"
-              @click.stop="moveRow(i, 1)"
-            >
-              ↓
-            </button>
-            <button class="ct-btn" title="Move to another parent WI" :disabled="busy" @click.stop="emit('move', row.item)">
-              Move
-            </button>
-          </template>
+          <button
+            v-if="canReorder && row.item.status === 'ASN'"
+            class="ct-btn"
+            title="Move to another parent WI"
+            :disabled="busy"
+            @click.stop="emit('move', row.item)"
+          >
+            Move
+          </button>
         </span>
       </div>
 
