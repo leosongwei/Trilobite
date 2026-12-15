@@ -301,6 +301,9 @@ Current Task:
   description:
 {description}
 
+  images (the description embeds them; open them yourself with the read tool):
+{images}
+
   notes:
 {notes}
 

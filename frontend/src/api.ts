@@ -590,3 +590,18 @@ export function getWbsEvents(limit?: number, wi?: number): Promise<WbsEvent[]> {
 export function getWbsProjects(): Promise<WbsProject[]> {
   return wbsRequest('/api/wbs/projects')
 }
+
+/** Result of storing a WI description image in the server's `wi_files` dir. */
+export interface WbsFileUpload {
+  filename: string
+  /** The markdown target the description embeds, e.g. `/tmp/<hash>.png`. */
+  path: string
+}
+
+export function uploadWbsFile(att: ImageAttachment): Promise<WbsFileUpload> {
+  return wbsRequest('/api/wbs/files', wbsJson('POST', att))
+}
+
+export function wbsFileUrl(filename: string): string {
+  return `/api/wbs/files/${encode(filename)}`
+}
