@@ -55,7 +55,7 @@
         </div>
         <div class="form-row">
           <label class="field-label">Description</label>
-          <WbsDescriptionEditor v-model="description" :rows="3" />
+          <WbsDescriptionEditor v-model="description" v-model:images="images" :rows="3" />
           <span class="counter">{{ description.length }}/2000</span>
         </div>
         <div class="form-row">
@@ -118,6 +118,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useStore } from '../../store'
+import type { WbsImage } from '../../types'
 import WbsChildTable from './WbsChildTable.vue'
 import WbsDepEditor from './WbsDepEditor.vue'
 import WbsDescriptionEditor from './WbsDescriptionEditor.vue'
@@ -161,6 +162,8 @@ const anchorInput = ref('')
 
 const name = ref('')
 const description = ref('')
+/** Images attached to the description (structured, saved with the item). */
+const images = ref<WbsImage[]>([])
 const role = ref('')
 const seqInput = ref('')
 const isReview = ref(false)
@@ -185,6 +188,7 @@ watch(
     anchorInput.value = ''
     name.value = ''
     description.value = ''
+    images.value = []
     role.value = ''
     seqInput.value = ''
     isReview.value = false
@@ -295,6 +299,7 @@ function itemPayload(): Record<string, unknown>[] {
       {
         name: name.value.trim(),
         description: description.value,
+        images: images.value,
         sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
         depends_on: dependsOn.value,
         children: childRowsToItems(childRows.value),
@@ -305,6 +310,7 @@ function itemPayload(): Record<string, unknown>[] {
     {
       name: name.value.trim(),
       description: description.value,
+      images: images.value,
       role: role.value.trim() || 'user',
       sequence_num: seq !== null && !Number.isNaN(seq) ? seq : null,
       is_review_wi: isReview.value,

@@ -1250,6 +1250,9 @@ class WbsUpdateRequest(BaseModel):
     sequence_num: int | None = None
     project_id: str | None = None
     review: bool | None = None
+    # Complete image list for the description ([{filename, name}]): images are
+    # stored as rows, never derived from the description text.
+    images: list[dict] | None = None
     move_to: int | None = None
     place: str | None = None
     anchor: int | None = None
@@ -1309,6 +1312,7 @@ def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None
         "complete_time": row.get("complete_time"),
         "updated_at": row.get("updated_at"),
         "depends_on": row.get("depends_on") or store.deps_of(wi),
+        "images": store.files_of(wi),
         "pending_deps": row.get("pending_deps") or [],
         "deps_ok": bool(row.get("deps_ok", True)),
         "sessions": [
@@ -1631,6 +1635,7 @@ async def wbs_update_item(wi: str, req: WbsUpdateRequest):
             seq=req.sequence_num,
             project=req.project_id if req.project_id is not None else "keep",
             review=req.review,
+            images=req.images,
             dry_run=req.dry_run,
             author="user",
         )
