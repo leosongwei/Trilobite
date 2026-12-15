@@ -504,10 +504,17 @@ body {
   color: var(--text);
 }
 
-/* Sandbox switch: a checkbox row under the model selector. */
+/* Sandbox switch: a checkbox row under the model selector, with the
+   session HTML export button on its right. */
 .session-info .bwrap-row {
-  cursor: pointer;
   user-select: none;
+}
+.session-info .bwrap-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: pointer;
 }
 .session-info .bwrap-row input[type="checkbox"] {
   margin: 0;
@@ -518,6 +525,19 @@ body {
   color: var(--text);
   cursor: pointer;
 }
+.session-info .export-btn {
+  margin-left: auto;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent-text);
+  font-family: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.session-info .export-btn:hover { color: var(--accent-link); text-decoration: underline; }
+.session-info .export-btn:disabled { color: var(--text-muted); cursor: default; text-decoration: none; }
 .session-info .info-value {
   color: var(--text);
   overflow: hidden;

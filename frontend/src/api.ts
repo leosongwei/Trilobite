@@ -293,6 +293,12 @@ export async function getHistory(id: string): Promise<HistoryMessage[]> {
   return res.json()
 }
 
+// Raw bytes of a stored session image, used by the HTML export to copy the
+// pictures into the archive (the live chat only needs the URL as an <img src>).
+export function getImage(id: string, filename: string): Promise<Response> {
+  return authFetch(`/api/sessions/${encode(id)}/images/${encodeURIComponent(filename)}`)
+}
+
 export async function* subscribeStream(
   id: string,
   signal: AbortSignal,

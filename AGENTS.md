@@ -77,6 +77,10 @@ Vue 3 + TypeScript，构建后输出到 `src/trilobite/static/`，由 FastAPI �
 
 用户主动操作工作区文件的轻量 IDE 界面（仅主 session，sidebar 入口），与 agent 完全解耦：查看文件（highlight.js 高亮）、对比文件与指定 git 分支（默认 master，复用 `DiffView` 渲染 `DiffRow[]`）、textarea 编辑后直接落盘。文件树按目录懒加载（展开时请求 `fs/list`），git 仓库中被 ignore 的目录不出现，条目带 M/A/U/D 状态徽章。编辑保存不受 agent 运行状态限制，不产生对话历史、不走 permission 审批（用户操作，与终端改文件同语义）；路径统一走 `resolve_file_path` 边界检查，二进制/超 512KB/敏感文件拒绝。详见 `doc/product/file_manager.md`。
 
+## 导出会话为网页
+
+sidebar 信息面板 `Use bwrap` 那一行的右侧有 `[export as html]` 按钮（仅主 session 显示），点击即把当前 session 的**对话**（用户消息 + 图片、思维链、模型回答、工具调用与结果/diff）打包成 zip 下载。压缩包解压得到一个文件夹：`index.html` + `source/style.css` + `source/images/*`（页面只引用相对路径，纯静态、无脚本，折叠用原生 `<details>`）。导出完全在浏览器侧拼装：HTML 由 `utils/exportHtml.ts` 复用 chat 视图的 `renderMarkdown` 渲染，样式模板在 `utils/exportStyle.ts`，zip 由 `utils/zip.ts`（无第三方依赖，`CompressionStream('deflate-raw')` 压缩、无该 API 时按 store 方式写入）生成，图片字节经 `GET /api/sessions/{name}/images/{filename}` 取回。只包含对话内容，工作区文件、session `tmp/` 与 `agent.log` 都不进包。详见 `doc/product/export.md`。
+
 ## 上下文压缩
 
 Token 超过 `compaction_trigger_ratio` 阈值时触发压缩：插入 `CompactMarker`（无内容裁剪标记）+ 重建的 SystemMessage，`get_api_messages` 从最后一个 marker 之后取消息发给 LLM，marker 之前仍在 `history.json` 供前端展示（前端历史与 API 上下文分离，不丢消息）。提示词采用 kimi 风格的第一人称 handoff note。TODO 列表自动附带，不转录。详见 `doc/product/compact.md`。
