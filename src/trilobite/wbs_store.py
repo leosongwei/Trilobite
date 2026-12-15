@@ -1035,6 +1035,32 @@ class WorkItemStore:
         assigned = [e["new_seq"] for e in ordered if e.get("new")]
         return assigned[:need], renumber
 
+    def _plan_node(self, spec: dict, seq: int | None) -> dict[str, Any]:
+        """The shape a spec would have once created, children included.
+
+        A dry run has no rows to read back, so the sequence numbers of nested
+        children (assigned the same way ``_insert_spec`` would) are computed
+        here to make the preview a full tree.
+        """
+        has_children = bool(spec["children"])
+        node: dict[str, Any] = {
+            "name": spec["name"],
+            "role": None if has_children else spec["role"],
+            "lane": None if has_children else spec["lane"],
+            "sequence_num": seq,
+            "is_review_wi": bool(spec["is_review_wi"] and not has_children),
+            "depends_on": list(spec.get("depends_on") or []),
+            "children": [],
+        }
+        if has_children:
+            child_seq = SEQ_STEP
+            for child in spec["children"]:
+                if child["seq"] is not None:
+                    child_seq = int(child["seq"])
+                node["children"].append(self._plan_node(child, child_seq))
+                child_seq += SEQ_STEP
+        return node
+
     def create_tree(
         self,
         items: Any,
@@ -1088,15 +1114,7 @@ class WorkItemStore:
                 "project_id": project_id,
                 "renumber": renumber or [],
                 "planned": [
-                    {
-                        "name": spec["name"],
-                        "role": spec["role"],
-                        "lane": spec["lane"],
-                        "sequence_num": assigned[i],
-                        "is_review_wi": spec["is_review_wi"],
-                        "children": spec["children"],
-                    }
-                    for i, spec in enumerate(specs)
+                    self._plan_node(spec, assigned[i]) for i, spec in enumerate(specs)
                 ],
             }
 

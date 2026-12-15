@@ -62,7 +62,9 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 - `help <cmd>` 支持 `{cmd:"help",args:{cmd:"create"}}`、`args:["create"]`、`"help create"`、`"help.create"` 等写法；`help all` 一次看全；对当前会话不可用的命令只报错、不给用法。
 - `complete`/`review` 成功返回 `{"wi_closed": true}`：结果照常落盘与广播，但**不再发起下一次 LLM 请求**，run 到此结束。
 - `get` 打印该 WI 的 `description`（任务简报本身，不截断到看不见）以及每个子 WI 的一行描述摘要，外加状态、lane、评审标记、lane 会话与 notes——复刻/核对一棵树不需要绕去查库。
-- `create` 的 `items` 每项支持 `name`/`description`/`role`/`seq`/`lane`/`review`/`children`；`dry_run: true` 只返回算出来的序号计划。顶层项没有序号：给它 `seq` 或 `place`/`anchor` 会被拒绝。创建本身不启动 run，但调度器默认在跑，所以任务轮到时会被自动派发（这就是建树默认先放 `confirm workitems` 闸口的原因）。
+- `list` 的每行带一列 `session`：**此刻正在派发该 WI 的 lane 会话状态**（`assigned`/`running`/`stalled`…，没有会话持有它时为 `-`），一眼看出哪个 WI 在跑。状态取自 `wi_lane_sessions.current_wi`，整表一次查询，不逐行查库。
+- `create` 的 `items` 每项支持 `name`/`description`/`role`/`seq`/`lane`/`review`/`children`；返回的输出**按父节点分块**描述新建项（每个父节点一块，块内再按序号档分组，同档多子项才写「in parallel」）——序号只在同一个父节点下才有意义，跨层同名序号不会再被混成一行并行档。
+- `create` 的 `dry_run: true` 只返回算出来的序号计划，且是**整棵树的缩进预览**：每层都按「自己会被分配的序号 + 名称 + 角色/lane/评审标记（+ 前置）」渲染到底，末尾点出哪些层的哪个序号档是并行的（多会话同时启动）。子项序号按与实际写入同一套规则算出（默认步长 100、显式 `seq` 生效）。顶层项没有序号：给它 `seq` 或 `place`/`anchor` 会被拒绝。创建本身不启动 run，但调度器默认在跑，所以任务轮到时会被自动派发（这就是建树默认先放 `confirm workitems` 闸口的原因）。
 - `update` 改名称/描述/角色/lane/序号/项目/评审标记/前置/换父：`seq` 直接取该值，与已有兄弟同号即并入那个并行档（与 UI 同一套取号规则；顶层 WI 没有序号，传 `seq` 报错），`review: true|false` 只能在原子 WI 上开或关，带子 WI 的节点拒绝，`project` 只对顶层有效；序号/项目/评审标记任何状态都能改，角色/lane/换父仍要求 `ASN`。
 - 子任务表的批量保存走 `WorkItemStore.save_children()`：**单事务**写完「字段编辑 + 顺序 + 新增子 WI」。顺序调整是把现有序号做一次置换（不重排无关兄弟，并行组不拆），只有 ASN 项能这样调序；行的 `seq` 也可以直接给（任何状态），此时按 `update_item(seq=…)` 的规则取号（同号即并入并行档，不重排邻居）；角色只能在「原子 + ASN」时改；名称/描述随时可改。一次事务的意义是调度器只看到最终状态，不会在执行中途看到应用了一半的重排。
 - 所有拒绝都返回 `Error: …` + 正确用法，让模型自我纠正。
