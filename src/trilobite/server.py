@@ -1,13 +1,16 @@
 import asyncio
 import base64
+import calendar
 import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sys
 import time
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -169,6 +172,10 @@ class UseBwrapRequest(BaseModel):
 class RenameRequest(BaseModel):
     name: str
 
+class CleanupRequest(BaseModel):
+    amount: int
+    unit: str
+
 class ImageAttachment(BaseModel):
     mime_type: str
     data_url: str
@@ -284,6 +291,58 @@ async def list_models():
     return [m.to_frontend_dict() for m in load_models(config)]
 
 
+def _session_last_activity(sd: Path, info: dict) -> float:
+    """Last activity: history.json mtime (written at the end of each run);
+    never-messaged sessions fall back to created_at."""
+    hist = sd / "history.json"
+    try:
+        ts = hist.stat().st_mtime if hist.is_file() else None
+    except OSError:
+        ts = None
+    return ts or info.get("created_at") or 0
+
+
+# Run in a child process so walking a large sessions directory never stalls the
+# shared event loop.
+_DISK_USAGE_SCRIPT = """
+import os, sys
+
+total = 0
+for root, _dirs, files in os.walk(sys.argv[1]):
+    for name in files:
+        try:
+            total += os.lstat(os.path.join(root, name)).st_size
+        except OSError:
+            pass
+print(total)
+"""
+
+
+@app.get("/api/sessions/disk-usage")
+async def sessions_disk_usage():
+    """Total bytes the whole sessions directory occupies, computed by an async
+    child process each time the clean-up dialog opens."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _DISK_USAGE_SCRIPT,
+            str(get_sessions_dir()),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await proc.communicate()
+    except Exception as exc:
+        raise HTTPException(500, f"disk usage failed: {exc}")
+    if proc.returncode != 0:
+        raise HTTPException(500, f"disk usage failed: {err.decode(errors='replace').strip()}")
+    try:
+        total = int(out.decode().strip() or "0")
+    except ValueError:
+        raise HTTPException(500, "disk usage failed: unexpected output")
+    return {"bytes": total}
+
+
 @app.get("/api/sessions")
 async def list_sessions():
     sessions_dir = get_sessions_dir()
@@ -315,14 +374,7 @@ async def list_sessions():
                     # UI (POST /wake).
                     info["has_sleep"] = timer_service.is_sleeping(sd.name) if timer_service else False
                     info["sleep_until"] = timer_service.sleep_until(sd.name) if timer_service else None
-                    # Last activity: history.json mtime (written at the end of
-                    # each run); never-messaged sessions fall back to created_at.
-                    hist = sd / "history.json"
-                    try:
-                        ts = hist.stat().st_mtime if hist.is_file() else None
-                    except OSError:
-                        ts = None
-                    info["updated_at"] = ts or info.get("created_at") or 0
+                    info["updated_at"] = _session_last_activity(sd, info)
                     result.append(info)
                 except Exception:
                     pass
@@ -456,24 +508,23 @@ async def rename_session(name: str, req: RenameRequest):
     return {"status": "ok", "name": req.name}
 
 
-@app.delete("/api/sessions/{name}")
-async def delete_session(name: str):
-    # A session the WBS scheduler is using must not vanish under a running WI:
-    # refuse while its work item is unfinished, and drop the mapping otherwise.
-    if wbs_store is not None:
-        lane_row = wbs_store.lane_session_by_session(name)
-        if lane_row is not None:
-            current = (
-                wbs_store.get(lane_row["current_wi"]) if lane_row.get("current_wi") else None
-            )
-            if current is not None and current["status"] not in ("CLS", "CAN"):
-                raise HTTPException(
-                    409,
-                    "this is a WBS role session and its work item is still open; finish or cancel it in the WorkItems view first",
-                )
-            wbs_store.drop_lane_session(lane_row["owner_wi"], lane_row["lane"])
+def _wbs_lane_row(name: str) -> dict | None:
+    """The lane mapping of a WBS role session, or None for ordinary sessions."""
+    if wbs_store is None:
+        return None
+    return wbs_store.lane_session_by_session(name)
 
-    # Cascade: also delete child subagent sessions spawned by this one.
+
+def _wbs_wi_open(lane_row: dict) -> bool:
+    """Whether the work item a lane session currently serves is unfinished, so
+    the session must not vanish under the scheduler."""
+    current = wbs_store.get(lane_row["current_wi"]) if lane_row.get("current_wi") else None
+    return current is not None and current["status"] not in ("CLS", "CAN")
+
+
+def _delete_session_tree(name: str) -> list[str]:
+    """Delete a session directory; returns the ids of every session removed
+    (subagent children are cascaded)."""
     sessions_dir = get_sessions_dir()
     child_names = []
     if sessions_dir.exists():
@@ -485,15 +536,95 @@ async def delete_session(name: str):
                         child_names.append(sd.name)
                 except Exception:
                     pass
+    removed = []
     for n in [name] + child_names:
         if n in agents:
             agents.pop(n)
         sd = sessions_dir / n
         if sd.exists():
-            import shutil
             shutil.rmtree(sd)
+            removed.append(n)
     if timer_service is not None:
         timer_service.remove_session(name)
+    return removed
+
+
+def _cleanup_cutoff(amount: int, unit: str) -> float:
+    """Epoch seconds `amount` days/months before now; months are calendar
+    months with the day-of-month clamped to the target month's length."""
+    now = datetime.now()
+    if unit == "day":
+        return (now - timedelta(days=amount)).timestamp()
+    total = now.year * 12 + (now.month - 1) - amount
+    year, month0 = divmod(total, 12)
+    month = month0 + 1
+    day = min(now.day, calendar.monthrange(year, month)[1])
+    return now.replace(year=year, month=month, day=day).timestamp()
+
+
+@app.post("/api/sessions/cleanup")
+async def cleanup_sessions(req: CleanupRequest):
+    """Delete every session whose last activity is older than `amount`
+    day/month. Running sessions, sessions suspended via sleep_until and WBS
+    role sessions with an open work item are skipped."""
+    if req.unit not in ("day", "month"):
+        raise HTTPException(400, "unit must be 'day' or 'month'")
+    if req.amount < 1:
+        raise HTTPException(400, "amount must be at least 1")
+    cutoff = _cleanup_cutoff(req.amount, req.unit)
+    sessions_dir = get_sessions_dir()
+    candidates: list[str] = []
+    skipped = 0
+    if sessions_dir.exists():
+        for sd in sorted(sessions_dir.iterdir()):
+            if not (sd.is_dir() and (sd / "session.json").exists()):
+                continue
+            try:
+                info = json.loads((sd / "session.json").read_text())
+            except Exception:
+                continue
+            # Group channels and group members are not sessions the app offers.
+            if info.get("mode") == "group" or info.get("subagent_type") == "group":
+                continue
+            if _session_last_activity(sd, info) >= cutoff:
+                continue
+            agent = agents.get(sd.name)
+            if (agent is not None and agent.is_running()) or (
+                timer_service is not None and timer_service.is_sleeping(sd.name)
+            ):
+                skipped += 1
+                continue
+            lane_row = _wbs_lane_row(sd.name)
+            if lane_row is not None and _wbs_wi_open(lane_row):
+                skipped += 1
+                continue
+            candidates.append(sd.name)
+
+    removed: list[str] = []
+    for name in candidates:
+        if not (sessions_dir / name).exists():
+            # Already gone as a child of an earlier cascade.
+            continue
+        lane_row = _wbs_lane_row(name)
+        if lane_row is not None:
+            wbs_store.drop_lane_session(lane_row["owner_wi"], lane_row["lane"])
+        removed.extend(_delete_session_tree(name))
+    return {"status": "ok", "removed": removed, "skipped": skipped}
+
+
+@app.delete("/api/sessions/{name}")
+async def delete_session(name: str):
+    # A session the WBS scheduler is using must not vanish under a running WI:
+    # refuse while its work item is unfinished, and drop the mapping otherwise.
+    lane_row = _wbs_lane_row(name)
+    if lane_row is not None:
+        if _wbs_wi_open(lane_row):
+            raise HTTPException(
+                409,
+                "this is a WBS role session and its work item is still open; finish or cancel it in the WorkItems view first",
+            )
+        wbs_store.drop_lane_session(lane_row["owner_wi"], lane_row["lane"])
+    _delete_session_tree(name)
     return {"status": "ok"}
 
 

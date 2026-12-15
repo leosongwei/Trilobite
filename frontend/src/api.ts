@@ -167,6 +167,44 @@ export async function deleteSession(id: string): Promise<void> {
   await authFetch(`/api/sessions/${encode(id)}`, { method: 'DELETE' })
 }
 
+export interface SessionsDiskUsage {
+  /** Total bytes under the sessions directory. */
+  bytes: number
+}
+
+export interface SessionCleanupResult {
+  status: string
+  /** Ids of every session removed (subagent children cascaded along). */
+  removed: string[]
+  /** Sessions old enough but kept: running, sleeping, or an open WBS WI. */
+  skipped: number
+}
+
+export async function getSessionsDiskUsage(): Promise<SessionsDiskUsage> {
+  const res = await authFetch('/api/sessions/disk-usage')
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || 'Failed to compute disk usage')
+  }
+  return res.json()
+}
+
+export async function cleanupSessions(
+  amount: number,
+  unit: 'day' | 'month',
+): Promise<SessionCleanupResult> {
+  const res = await authFetch('/api/sessions/cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount, unit }),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || 'Failed to clean sessions')
+  }
+  return res.json()
+}
+
 export async function sendMessage(
   id: string,
   message: string,

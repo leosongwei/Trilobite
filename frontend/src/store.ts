@@ -1009,21 +1009,34 @@ export function useStore() {
     }
   }
 
+  // Drop everything the chat view holds for the session that was showing: the
+  // session behind `state.currentSession` is gone.
+  function clearCurrentSession() {
+    disconnectStream()
+    state.currentSession = null
+    state.chatItems = []
+    state.tokenCount = 0
+    state.maxTokens = 0
+    state.statusText = null
+    state.additionalDirs = []
+    state.globalDirs = []
+    state.isStreaming = false
+    closeTurn()
+  }
+
   async function deleteSession(id: string) {
     await api.deleteSession(id)
-    if (state.currentSession === id) {
-      disconnectStream()
-      state.currentSession = null
-      state.chatItems = []
-      state.tokenCount = 0
-      state.maxTokens = 0
-      state.statusText = null
-      state.additionalDirs = []
-      state.globalDirs = []
-      state.isStreaming = false
-      closeTurn()
-    }
+    if (state.currentSession === id) clearCurrentSession()
     await loadSessions()
+  }
+
+  // Bulk-delete old sessions; returns the backend report so the clean-up
+  // dialog can tell the user how many sessions went away.
+  async function cleanupSessions(amount: number, unit: 'day' | 'month') {
+    const res = await api.cleanupSessions(amount, unit)
+    if (state.currentSession && res.removed.includes(state.currentSession)) clearCurrentSession()
+    await loadSessions()
+    return res
   }
 
   async function sendMessage(message: string, images: api.ImageAttachment[] = []) {
@@ -1205,6 +1218,7 @@ export function useStore() {
     renameProject,
     setSessionProject,
     deleteSession,
+    cleanupSessions,
     sendMessage,
     stopAgent,
     selectModel,

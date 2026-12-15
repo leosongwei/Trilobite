@@ -161,5 +161,14 @@
     "std_name": "floppy disk",
     "std_codepoint": "U+1F4BE",
     "class": "save"
+  },
+  {
+    "use": "clean up old sessions",
+    "name": "delete",
+    "codepoint": "e872",
+    "std": "🗑",
+    "std_name": "wastebasket",
+    "std_codepoint": "U+1F5D1",
+    "class": "delete"
   }
 ]

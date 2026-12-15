@@ -3,13 +3,18 @@
     <div class="sidebar-header">
       <div class="sidebar-title-row">
         <h1>Trilobite<span v-if="version" class="version"> v{{ version }}</span></h1>
-        <button
-          class="icon-btn theme-toggle"
-          :title="theme === 'beige' ? 'Switch to dark theme' : 'Switch to beige theme'"
-          @click="toggleTheme"
-        >
-          <span class="ms" :class="theme === 'beige' ? 'ms-dark-mode' : 'ms-light-mode'"></span>
-        </button>
+        <div class="title-actions">
+          <button class="icon-btn title-icon" title="Clean old sessions" @click="cleanOpen = true">
+            <span class="ms ms-delete"></span>
+          </button>
+          <button
+            class="icon-btn title-icon"
+            :title="theme === 'beige' ? 'Switch to dark theme' : 'Switch to beige theme'"
+            @click="toggleTheme"
+          >
+            <span class="ms" :class="theme === 'beige' ? 'ms-dark-mode' : 'ms-light-mode'"></span>
+          </button>
+        </div>
       </div>
       <label>Working directory:</label>
       <input v-model="workingDir" type="text" placeholder="/home/user/project" />
@@ -256,6 +261,7 @@
         </div>
       </div>
     </div>
+    <SessionCleanDialog :open="cleanOpen" @close="cleanOpen = false" />
   </aside>
 </template>
 
@@ -270,6 +276,7 @@ import type { SessionStatus } from '../utils/sessionStatus'
 import { useTheme } from '../theme'
 import FileTree from './FileTree.vue'
 import type { FsRoot } from './FileTree.vue'
+import SessionCleanDialog from './SessionCleanDialog.vue'
 
 const emit = defineEmits<{
   select: []
@@ -296,6 +303,7 @@ const treeRef = ref<InstanceType<typeof FileTree> | null>(null)
 const requestsDetails = ref<HTMLDetailsElement | null>(null)
 // Model configuration modal (main sessions only).
 const modelModalOpen = ref(false)
+const cleanOpen = ref(false)
 const pendingModel = ref('')
 // Project folders use enter navigation: only one project can be entered at a
 // time, and an entered project hides every other project and unassigned
@@ -876,9 +884,10 @@ async function handleRemoveTreeDir(entry: DirEntry) {
 </script>
 
 <style scoped>
-/* Title row: app name on the left, the theme toggle on the right. */
+/* Title row: app name on the left, the icon actions (session clean, theme
+   toggle) on the right. */
 /* h1's own bottom margin lives here (on the row) so flex centering aligns
-   the toggle with the title text instead of the title's margin box. */
+   the icons with the title text instead of the title's margin box. */
 .sidebar-title-row {
   display: flex;
   align-items: center;
@@ -889,9 +898,15 @@ async function handleRemoveTreeDir(entry: DirEntry) {
 .sidebar-title-row h1 {
   margin-bottom: 0;
 }
+.title-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
 /* Extra specificity so the global `.sidebar-header button` rule (full-width,
-   accent background) does not stretch this icon button. */
-.sidebar-header .theme-toggle {
+   accent background) does not stretch these icon buttons. */
+.sidebar-header .title-icon {
   width: auto;
   margin-top: 0;
   padding: 2px 4px;
@@ -904,7 +919,7 @@ async function handleRemoveTreeDir(entry: DirEntry) {
   flex-shrink: 0;
   cursor: pointer;
 }
-.sidebar-header .theme-toggle:hover {
+.sidebar-header .title-icon:hover {
   color: var(--text);
 }
 
