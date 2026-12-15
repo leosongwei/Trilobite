@@ -980,6 +980,7 @@ body {
   padding: 3px 8px; cursor: pointer; font-size: 11px; font-family: ui-monospace, 'Cascadia Code', monospace;
 }
 .wi-banner .wi-link:hover { background: var(--chip-blue-hover); }
+.wi-banner .wi-title { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── Input ── */
 .input-area {
