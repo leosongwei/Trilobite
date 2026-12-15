@@ -14,18 +14,20 @@
         </div>
         <div class="clean-row">
           <label for="clean-amount">Remove sessions older than:</label>
-          <input
-            id="clean-amount"
-            v-model="amountText"
-            class="clean-amount"
-            type="number"
-            min="1"
-            step="1"
-          />
-          <select v-model="unit" class="clean-unit">
-            <option value="day">{{ amount === 1 ? 'day' : 'days' }}</option>
-            <option value="month">{{ amount === 1 ? 'month' : 'months' }}</option>
-          </select>
+          <div class="clean-controls">
+            <input
+              id="clean-amount"
+              v-model="amountText"
+              class="clean-amount"
+              type="number"
+              min="1"
+              step="1"
+            />
+            <select v-model="unit" class="clean-unit">
+              <option value="day">{{ amount === 1 ? 'day' : 'days' }}</option>
+              <option value="month">{{ amount === 1 ? 'month' : 'months' }}</option>
+            </select>
+          </div>
         </div>
         <p v-if="error" class="clean-error">{{ error }}</p>
         <p v-if="result" class="clean-result">{{ result }}</p>
@@ -159,7 +161,7 @@ watch(
 }
 .clean-dialog {
   position: relative;
-  width: 440px;
+  width: 380px;
   max-width: 90vw;
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -215,16 +217,16 @@ watch(
   color: var(--danger-text);
 }
 .clean-row {
+  /* Label on its own line; amount + unit always share one line below it. */
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.clean-controls {
   display: flex;
   align-items: center;
   gap: 6px;
-  /* Label + amount + unit always stay on one line; the label shrinks instead
-     of pushing the controls onto a second row. */
   flex-wrap: nowrap;
-}
-.clean-row label {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 .clean-amount {
   flex-shrink: 0;

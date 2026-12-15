@@ -14,12 +14,13 @@ session 目录只增不减，`images/`、`history.json` 与 `tmp/` 会一直占�
 Session clean    x
 -------------------
 Session file total disk usage: 1.23 GB
-Remove sessions older than: [30][days ▾]
+Remove sessions older than:
+[30] [days ▾]
 [Remove]
 ```
 
 * **总占用**：每次**打开**窗口都重新统计（前端不看缓存），统计完成前显示 `Calculating…`；失败显示 `Unavailable`。
-* **时间条件**：数字输入框 + 单位下拉框（`days` / `months`），按**最后活动时间**计算；数字非法（非正整数）时 `Remove` 按钮禁用。
+* **时间条件**：标签单独一行，数字输入框 + 单位下拉框（`days` / `months`）并排在同一行（不换行）；按**最后活动时间**计算，数字非法（非正整数）时 `Remove` 按钮禁用。
 * **确认**：`Remove` 先弹窗内警告（`Irreversible operation`：将被删除的会话连同历史、图片与 subagent 子会话一起永久消失，不可恢复），`Cancel` 返回，`Delete permanently` 才发删除请求。删除完成后窗口内显示结果（删除数量 + 被跳过的数量），并重新统计总占用。
 * 关闭后不保留统计结果，下次打开重新计算。
 
