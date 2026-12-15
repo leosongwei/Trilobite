@@ -12,30 +12,37 @@
           attention: !!row.item.attention,
           leaf: !row.hasChildren,
         }"
-        :style="{ paddingLeft: `${8 + row.depth * 16}px` }"
         @click="emit('select', row.item.wi_number)"
       >
+        <!-- Only the first cell is indented: the trailing columns are shared
+             tracks, so role / status / seq line up across every row. -->
+        <span class="tree-main" :style="{ paddingLeft: `${8 + row.depth * 16}px` }">
+          <span
+            class="tree-arrow ms ms-expand"
+            :class="{ open: isExpanded(row.item.wi_number), hidden: !row.hasChildren }"
+            @click.stop="row.hasChildren && toggle(row.item.wi_number)"
+          ></span>
+          <span class="tree-wi mono">{{ row.item.display }}</span>
+          <span class="tree-name" :title="row.item.description || row.item.name">
+            <span v-if="row.item.iteration > 0" class="iter-mark" title="Task copied by iteration">↳</span>
+            {{ row.item.name }}
+          </span>
+        </span>
         <span
-          class="tree-arrow ms ms-expand"
-          :class="{ open: isExpanded(row.item.wi_number), hidden: !row.hasChildren }"
-          @click.stop="row.hasChildren && toggle(row.item.wi_number)"
-        ></span>
-        <span class="tree-wi mono">{{ row.item.display }}</span>
-        <span class="tree-name" :title="row.item.description || row.item.name">
-          <span v-if="row.item.iteration > 0" class="iter-mark" title="Task copied by iteration">↳</span>
-          {{ row.item.name }}
+          class="tree-role"
+          :class="{ muted: !row.item.role }"
+          :title="row.item.role ? `role ${row.item.role}` : 'Grouped node, not executable'"
+        >
+          {{ row.item.role || 'grouped' }}
         </span>
-        <span v-if="row.item.role" class="tree-role" :title="`role ${row.item.role}`">
-          {{ row.item.role }}
-        </span>
-        <span v-else class="tree-role muted">grouped</span>
         <WbsStatusBadge :status="row.item.status" :review-result="row.item.review_result" :attention="row.item.attention" />
-        <span v-if="row.item.depends_on?.length" class="tree-dep" :title="depTitle(row.item)">
-          {{ row.item.depends_on.length }} prereq
+        <!-- The cell stays even without prerequisites: it holds the track. -->
+        <span class="tree-dep-cell">
+          <span v-if="row.item.depends_on?.length" class="tree-dep" :title="depTitle(row.item)">
+            {{ row.item.depends_on.length }} prereq
+          </span>
         </span>
-        <span v-if="row.item.sequence_num !== null" class="tree-seq mono">
-          {{ row.item.sequence_num }}
-        </span>
+        <span class="tree-seq mono">{{ row.item.sequence_num ?? '' }}</span>
         <span class="tree-actions">
           <button class="row-btn" title="Details" @click.stop="emit('select', row.item.wi_number)">
             <span class="ms ms-description"></span>
@@ -193,15 +200,29 @@ function isWorking(item: WbsItem): boolean {
   min-height: 0;
   overflow: auto;
   padding: 4px 0;
+  /* The whole tree is one grid and every row subgrids it, so the trailing
+     columns (role / status / prereq / seq / actions) share their tracks and
+     line up vertically no matter how long the name or how deep the indent.
+     The px template is the fallback for browsers without subgrid. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 52px 92px 46px 40px 44px;
+  grid-template-columns: minmax(0, 1fr) repeat(5, max-content);
+  align-content: start;
+  column-gap: 6px;
 }
 .tree-row {
-  display: flex;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 52px 92px 46px 40px 44px;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 6px;
-  padding: 3px 8px 3px 8px;
+  column-gap: 6px;
+  padding: 3px 0;
   cursor: pointer;
   font-size: 12px;
-  border-left: 2px solid transparent;
+  /* Inset shadow instead of a border: a border on the subgrid would inset its
+     tracks away from the ones the other rows share. */
+  box-shadow: inset 2px 0 0 transparent;
 }
 .tree-row:hover {
   background: var(--bg-hover);
@@ -221,10 +242,16 @@ function isWorking(item: WbsItem): boolean {
   );
 }
 .tree-row.todo {
-  border-left-color: var(--amber);
+  box-shadow: inset 2px 0 0 var(--amber);
 }
 .tree-row.attention {
-  border-left-color: var(--warning);
+  box-shadow: inset 2px 0 0 var(--warning);
+}
+.tree-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 .tree-arrow {
   width: 16px;
@@ -265,33 +292,37 @@ function isWorking(item: WbsItem): boolean {
   border-radius: 2px;
   background: var(--bg-widget);
   color: var(--text-faint);
-  flex-shrink: 0;
+  justify-self: start;
+  white-space: nowrap;
 }
 .tree-role.muted {
   background: none;
   color: var(--text-ghost);
 }
+.tree-dep-cell {
+  justify-self: start;
+}
 .tree-dep {
+  display: block;
   font-size: 9px;
   padding: 1px 4px;
   border-radius: 2px;
   background: var(--chip-amber-bg);
   color: var(--amber);
-  flex-shrink: 0;
+  white-space: nowrap;
 }
 .tree-seq {
   color: var(--text-ghost);
   font-size: 11px;
-  width: 44px;
   text-align: right;
-  flex-shrink: 0;
+  justify-self: end;
 }
 .tree-actions {
   display: flex;
   gap: 2px;
-  width: 44px;
   justify-content: flex-end;
-  flex-shrink: 0;
+  justify-self: end;
+  padding-right: 8px;
 }
 .mono {
   font-family: ui-monospace, 'Cascadia Code', monospace;
@@ -323,6 +354,7 @@ function isWorking(item: WbsItem): boolean {
   cursor: default;
 }
 .wbs-empty {
+  grid-column: 1 / -1;
   padding: 24px 16px;
   color: var(--text-ghost);
   font-size: 13px;
