@@ -5,10 +5,11 @@
  *
  * Which images a WI has is stored structurally (the `wi_files` table in
  * `wbs.db`), never inferred from the description text -- a description may
- * quote markdown image syntax as an example. These helpers only edit text
- * against a filename that is already known to be attached: hiding the snippet
- * in the read-only view and removing it when the image is detached. The
- * caption is free text (the user may rename it), so only the path is matched.
+ * quote markdown image syntax as an example, and the description itself is
+ * always shown as plain text. This helper only edits text against a filename
+ * that is already known to be attached: removing its snippet when the image is
+ * detached. The caption is free text (the user may rename it), so only the
+ * path is matched.
  */
 
 function escapeRegExp(text: string): string {
