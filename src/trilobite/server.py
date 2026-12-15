@@ -66,6 +66,11 @@ from src.trilobite.version import get_version as get_pkg_version
 from src.trilobite.wbs_db import open_database
 from src.trilobite.wbs_scheduler import WorkItemScheduler
 from src.trilobite.wbs_store import WbsError, WorkItemStore, format_wi, parse_wi
+from src.trilobite.wi_files import (
+    MAX_IMAGE_BYTES as WI_IMAGE_MAX_BYTES,
+    file_path as wi_file_path,
+    store_image as store_wi_image,
+)
 
 app = FastAPI(title="Trilobite")
 
@@ -1497,6 +1502,38 @@ def _wbs_pick_item(row: dict, project_names: dict[str, str]) -> dict:
 def _ready_ids(store: WorkItemStore) -> set[int]:
     ready, _ = store._readiness()
     return {row["wi_number"] for row in ready}
+
+
+@app.post("/api/wbs/files")
+async def wbs_upload_file(req: ImageAttachment):
+    """Store an image a WI description embeds; returns its hashed file name.
+
+    The returned ``path`` is the markdown target the editor inserts
+    (``/tmp/<name>``): the scheduler stages the stored file at that path in
+    the lane session's scratch directory."""
+    mime = (req.mime_type or "").lower()
+    if not mime.startswith("image/"):
+        raise HTTPException(400, f"unsupported image type: {mime or 'unknown'}")
+    try:
+        data = _decode_data_url(req.data_url)
+    except ValueError:
+        raise HTTPException(400, "invalid data URL")
+    if not data:
+        raise HTTPException(400, "empty image")
+    if len(data) > WI_IMAGE_MAX_BYTES:
+        raise HTTPException(400, "image too large")
+    filename = store_wi_image(data, mime, req.original_name or "")
+    return {"filename": filename, "path": f"/tmp/{filename}"}
+
+
+@app.get("/api/wbs/files/{filename}")
+async def wbs_file(filename: str):
+    path = wi_file_path(filename)
+    if path is None:
+        raise HTTPException(400, "invalid image filename")
+    if not path.is_file():
+        raise HTTPException(404, "image not found")
+    return Response(path.read_bytes(), media_type=ext_to_mime(path.suffix))
 
 
 @app.get("/api/wbs/state")

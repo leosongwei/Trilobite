@@ -55,7 +55,7 @@
         </div>
         <div class="form-row">
           <label class="field-label">Description</label>
-          <textarea v-model="description" class="textarea" maxlength="2000" rows="3"></textarea>
+          <WbsDescriptionEditor v-model="description" :rows="3" />
           <span class="counter">{{ description.length }}/2000</span>
         </div>
         <div class="form-row">
@@ -120,6 +120,7 @@ import { computed, ref, watch } from 'vue'
 import { useStore } from '../../store'
 import WbsChildTable from './WbsChildTable.vue'
 import WbsDepEditor from './WbsDepEditor.vue'
+import WbsDescriptionEditor from './WbsDescriptionEditor.vue'
 import { childRowsToItems, type ChildRow } from './childRows'
 
 const props = defineProps<{

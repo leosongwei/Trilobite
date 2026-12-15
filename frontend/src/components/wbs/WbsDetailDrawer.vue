@@ -159,7 +159,7 @@
             <div class="edit-row">
               <input v-model="form.name" class="edit-input" maxlength="200" placeholder="Name" />
             </div>
-            <textarea v-model="form.description" class="edit-area" maxlength="2000" rows="4" placeholder="Description"></textarea>
+            <WbsDescriptionEditor v-model="form.description" :rows="4" placeholder="Description" />
             <!-- Name and description are always editable; role and seq are
                  structure, which only a pending item may change. -->
             <div v-if="canEditRole || canEditSeq" class="edit-row">
@@ -167,15 +167,28 @@
               <input v-if="canEditSeq" v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="Seq" />
             </div>
           </template>
-          <div
-            v-else
-            class="description editable"
-            title="Double-click to edit"
-            @dblclick="startEdit"
-          >
-            {{ detail.description || '' }}
-            <span v-if="!detail.description" class="block-hint">(no description)</span>
-          </div>
+          <template v-else>
+            <div
+              class="description editable"
+              title="Double-click to edit"
+              @dblclick="startEdit"
+            >
+              {{ descriptionText }}
+              <span v-if="!detail.description" class="block-hint">(no description)</span>
+            </div>
+            <div v-if="detailImages.length" class="description-images">
+              <button
+                v-for="img in detailImages"
+                :key="img.filename"
+                class="description-image"
+                :title="`${img.filename} — click to enlarge`"
+                @click="viewLightbox = wbsFileUrl(img.filename)"
+              >
+                <img :src="wbsFileUrl(img.filename)" :alt="img.caption" />
+                <span class="description-image-name">{{ img.caption || img.filename }}</span>
+              </button>
+            </div>
+          </template>
         </section>
 
         <!-- prerequisites: a DAG on top of the tree -->
@@ -339,6 +352,7 @@
         </section>
       </div>
     </aside>
+    <WbsLightbox :src="viewLightbox" @close="viewLightbox = null" />
   </div>
 </template>
 
@@ -346,10 +360,14 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { WbsItem, WbsPickItem } from '../../types'
 import type { WbsUpdateBody } from '../../api'
+import { wbsFileUrl } from '../../api'
 import { useStore } from '../../store'
 import WbsStatusBadge from './WbsStatusBadge.vue'
 import WbsChildTable from './WbsChildTable.vue'
 import WbsDepEditor from './WbsDepEditor.vue'
+import WbsDescriptionEditor from './WbsDescriptionEditor.vue'
+import WbsLightbox from './WbsLightbox.vue'
+import { parseDescriptionImages, stripDescriptionImages } from './descriptionImages'
 import type { ChildRow } from './childRows'
 
 const props = defineProps<{ wi: WbsItem | null }>()
@@ -402,6 +420,10 @@ const moveSearching = ref(false)
 const moveInput = ref<HTMLInputElement | null>(null)
 
 const form = reactive({ name: '', description: '', role: '', sequence_num: 0 })
+/** Description images: shown as thumbnails under the text, enlarged on click. */
+const detailImages = computed(() => parseDescriptionImages(detail.value?.description ?? ''))
+const descriptionText = computed(() => stripDescriptionImages(detail.value?.description ?? ''))
+const viewLightbox = ref<string | null>(null)
 
 function loadWidth(): number {
   const raw = Number(localStorage.getItem(WIDTH_KEY))
@@ -988,6 +1010,41 @@ const lineageNodes = computed<WbsItem[]>(() => {
   color: var(--text);
   white-space: pre-wrap;
   line-height: 1.6;
+}
+.description-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.description-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-widget);
+  border: 1px solid var(--border-widget);
+  border-radius: 3px;
+  padding: 2px 4px;
+  max-width: 240px;
+  cursor: zoom-in;
+  font-family: inherit;
+}
+.description-image:hover {
+  background: var(--bg-widget-hover);
+}
+.description-image img {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 2px;
+  flex: none;
+}
+.description-image-name {
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .edit-row {
   display: flex;
