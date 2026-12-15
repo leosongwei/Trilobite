@@ -6,7 +6,7 @@
 
 ## 入口
 
-sidebar 信息面板 `Use bwrap` 那一行的右侧是 `[export as html]` 按钮（与 bwrap 开关同一行；该行只在主 session 显示，subagent 会话不显示）。点击后前端组装压缩包并交给浏览器下载，文件名 `<folder>.zip`；组装期间按钮置灰，失败时 `alert` 报错。导出不经过后端新增端点，也不改会话状态、不产生对话历史。
+sidebar 信息面板 `Use bwrap` 那一行的右侧是 `Export HTML` 按钮（与 `Model Conf` 同款填色按钮，与 bwrap 开关同一行；该行只在主 session 显示，subagent 会话不显示）。点击后前端组装压缩包并交给浏览器下载，文件名 `<folder>.zip`；组装期间按钮置灰，失败时 `alert` 报错。导出不经过后端新增端点，也不改会话状态、不产生对话历史。
 
 ## 压缩包结构
 
