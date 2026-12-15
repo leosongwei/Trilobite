@@ -5,10 +5,12 @@ name is the content hash: the sha256 hex digest truncated to 10 characters, a
 longer prefix only when a *different* image already owns that prefix. Identical
 bytes therefore always land on the same existing file.
 
-A description references the images with the markdown snippet the editor
-inserts: ``![image 1](/tmp/<hash>.png)``. ``/tmp`` is where the scheduler stages
-the files for the lane session (its scratch directory), so the model can open
-them with the ordinary ``read`` tool.
+Which image belongs to which WI is recorded structurally (the ``wi_files``
+table in ``wbs.db``) -- never inferred from the description text, which may
+quote markdown image syntax as an example. A description embeds an image with
+the markdown snippet the editor inserts, ``![image 1](/tmp/<hash>.png)``;
+``/tmp`` is where the scheduler stages the attached files in the lane session's
+scratch directory, so the model opens them with the ordinary ``read`` tool.
 """
 
 from __future__ import annotations
@@ -28,9 +30,6 @@ MIN_HASH_CHARS = 10
 #: Largest image the upload endpoint accepts.
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
-#: Markdown image snippets pointing at the session scratch directory. The
-#: caption is user-editable, so only the path identifies the image.
-_REF_RE = re.compile(r"!\[[^\]]*\]\(/tmp/([A-Za-z0-9][A-Za-z0-9._-]*)\)")
 #: A stored file name: hash prefix + image extension, nothing else (the regex
 #: is also the path-traversal guard for the download endpoint).
 _NAME_RE = re.compile(r"[a-f0-9]{10,64}\.[a-z0-9]+")
@@ -38,15 +37,6 @@ _NAME_RE = re.compile(r"[a-f0-9]{10,64}\.[a-z0-9]+")
 
 def wi_files_dir() -> Path:
     return get_config_dir() / DIRNAME
-
-
-def parse_refs(description: str | None) -> list[str]:
-    """Image file names referenced by *description*, in order, no duplicates."""
-    names: list[str] = []
-    for name in _REF_RE.findall(description or ""):
-        if name not in names:
-            names.append(name)
-    return names
 
 
 def file_path(filename: str) -> Path | None:
@@ -90,14 +80,14 @@ def store_image(data: bytes, mime_type: str, original_name: str = "") -> str:
     raise RuntimeError("sha256 prefix collision beyond the full digest")
 
 
-def stage_for_session(description: str | None, tmp_dir: Path) -> list[str]:
-    """Copy the images *description* references into a session's scratch dir.
+def stage_for_session(filenames: list[str], tmp_dir: Path) -> list[str]:
+    """Copy stored images into a session's scratch directory.
 
-    Returns the file names that are now present there; references whose file
-    is gone are skipped (a stale snippet must not break dispatch).
+    Returns the file names that are now present there; names whose file is
+    gone are skipped (a stale attachment must not break dispatch).
     """
     staged: list[str] = []
-    for name in parse_refs(description):
+    for name in filenames:
         source = file_path(name)
         if source is None or not source.is_file():
             continue

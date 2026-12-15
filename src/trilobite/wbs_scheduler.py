@@ -162,9 +162,10 @@ class WorkItemScheduler:
         if self.limiter is not None:
             # The scheduler reserved the slot; ownership moves to the run.
             agent._auto_slot_held = True
-        # The description may embed images stored under the config directory;
-        # stage them in the session's scratch dir so the model can open them.
-        images = stage_for_session(item.get("description"), Path(agent.session_dir) / "tmp")
+        # Images attached to the WI live under the config directory; stage them
+        # in the session's scratch dir so the model can open them.
+        attached = [entry["filename"] for entry in self.store.files_of(wi)]
+        images = stage_for_session(attached, Path(agent.session_dir) / "tmp")
         prompt = self.compose_task_prompt(item, agent, images)
         try:
             await agent.start(prompt)

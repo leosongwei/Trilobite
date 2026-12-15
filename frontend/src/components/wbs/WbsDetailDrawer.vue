@@ -166,7 +166,12 @@
                 @keydown.esc.prevent="editing = false"
               />
             </div>
-            <WbsDescriptionEditor v-model="form.description" :rows="4" placeholder="Description" />
+            <WbsDescriptionEditor
+              v-model="form.description"
+              v-model:images="form.images"
+              :rows="4"
+              placeholder="Description"
+            />
             <!-- Name and description are always editable; role is structure,
                  which only a pending item may change. -->
             <div v-if="canEditRole" class="edit-row">
@@ -194,8 +199,8 @@
                 :title="`${img.filename} — click to enlarge`"
                 @click="viewLightbox = wbsFileUrl(img.filename)"
               >
-                <img :src="wbsFileUrl(img.filename)" :alt="img.caption" />
-                <span class="description-image-name">{{ img.caption || img.filename }}</span>
+                <img :src="wbsFileUrl(img.filename)" :alt="img.name" />
+                <span class="description-image-name">{{ img.name || img.filename }}</span>
               </button>
             </div>
           </template>
@@ -368,7 +373,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import type { WbsItem, WbsPickItem } from '../../types'
+import type { WbsImage, WbsItem, WbsPickItem } from '../../types'
 import type { WbsUpdateBody } from '../../api'
 import { wbsFileUrl } from '../../api'
 import { useStore } from '../../store'
@@ -377,7 +382,7 @@ import WbsChildTable from './WbsChildTable.vue'
 import WbsDepEditor from './WbsDepEditor.vue'
 import WbsDescriptionEditor from './WbsDescriptionEditor.vue'
 import WbsLightbox from './WbsLightbox.vue'
-import { parseDescriptionImages, stripDescriptionImages } from './descriptionImages'
+import { stripImageSnippets } from './descriptionImages'
 import type { ChildRow } from './childRows'
 
 const props = defineProps<{ wi: WbsItem | null }>()
@@ -429,11 +434,16 @@ const movePicked = ref<WbsPickItem | null>(null)
 const moveSearching = ref(false)
 const moveInput = ref<HTMLInputElement | null>(null)
 
-const form = reactive({ name: '', description: '', role: '' })
+const form = reactive({ name: '', description: '', images: [] as WbsImage[], role: '' })
 const nameInput = ref<HTMLInputElement | null>(null)
-/** Description images: shown as thumbnails under the text, enlarged on click. */
-const detailImages = computed(() => parseDescriptionImages(detail.value?.description ?? ''))
-const descriptionText = computed(() => stripDescriptionImages(detail.value?.description ?? ''))
+/** Attached images (from the item, not parsed out of the description). */
+const detailImages = computed(() => detail.value?.images ?? [])
+const descriptionText = computed(() =>
+  stripImageSnippets(
+    detail.value?.description ?? '',
+    detailImages.value.map((img) => img.filename),
+  ),
+)
 const viewLightbox = ref<string | null>(null)
 
 function loadWidth(): number {
@@ -598,6 +608,7 @@ function startEdit() {
   if (!d || editing.value) return
   form.name = d.name
   form.description = d.description
+  form.images = (d.images ?? []).map((img) => ({ ...img }))
   form.role = d.role ?? ''
   editing.value = true
   nextTick(() => nameInput.value?.focus())
@@ -610,7 +621,11 @@ async function saveEdit() {
     error.value = 'Name cannot be empty'
     return
   }
-  const body: WbsUpdateBody = { name: form.name.trim(), description: form.description }
+  const body: WbsUpdateBody = {
+    name: form.name.trim(),
+    description: form.description,
+    images: form.images,
+  }
   if (canEditRole.value) body.role = form.role.trim()
   if (await run(() => patchWbsItem(d.wi_number, body))) editing.value = false
 }

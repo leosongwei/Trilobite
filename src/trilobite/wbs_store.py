@@ -25,6 +25,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from src.trilobite.wbs_db import WbsDatabase
+from src.trilobite.wi_files import file_path as wi_file_path
 
 _log = logging.getLogger(__name__)
 
@@ -351,6 +352,43 @@ class WorkItemStore:
             "SELECT requires_wi FROM wi_deps WHERE wi_number = ? ORDER BY requires_wi", (wi,)
         ).fetchall()
         return [int(r["requires_wi"]) for r in rows]
+
+    def files_of(self, wi: int) -> list[dict]:
+        """Images attached to a WI description, in insertion order."""
+        rows = self.db.conn.execute(
+            "SELECT filename, name FROM wi_files WHERE wi_number = ? ORDER BY position, filename",
+            (wi,),
+        ).fetchall()
+        return [{"filename": row["filename"], "name": row["name"]} for row in rows]
+
+    def _clean_files(self, images: Any) -> list[dict]:
+        """Normalise an ``images`` payload: ``[{filename, name}]`` (bare names allowed)."""
+        if not isinstance(images, list):
+            raise WbsError('Error: "images" must be a list of {filename, name} entries.')
+        cleaned: list[dict] = []
+        for raw in images:
+            if isinstance(raw, str):
+                filename, name = raw, ""
+            elif isinstance(raw, dict):
+                filename = str(raw.get("filename") or "").strip()
+                name = str(raw.get("name") or "").strip()[:NAME_MAX]
+            else:
+                raise WbsError('Error: "images" must be a list of {filename, name} entries.')
+            if wi_file_path(filename) is None:
+                raise WbsError(f"Error: {filename!r} is not a stored image file name.")
+            if any(entry["filename"] == filename for entry in cleaned):
+                continue
+            cleaned.append({"filename": filename, "name": name})
+        return cleaned
+
+    def _write_files(self, wi: int, files: list[dict]) -> None:
+        """Replace the image rows of *wi* (caller holds the transaction)."""
+        self.db.conn.execute("DELETE FROM wi_files WHERE wi_number = ?", (wi,))
+        for position, entry in enumerate(files):
+            self.db.conn.execute(
+                "INSERT INTO wi_files(wi_number, filename, name, position) VALUES (?,?,?,?)",
+                (wi, entry["filename"], entry["name"], position),
+            )
 
     def get(self, wi: int) -> dict | None:
         row = self.db.conn.execute(
@@ -911,6 +949,7 @@ class WorkItemStore:
             review = raw.get("review", raw.get("is_review_wi"))
             children = raw.get("children") or raw.get("tasks") or []
             depends_on = raw.get("depends_on", raw.get("deps"))
+            images = raw.get("images")
             role = (str(raw["role"]).strip() if raw.get("role") else None)
             if not children and not role:
                 # A leaf always runs as some role; an omitted role means "a
@@ -925,6 +964,7 @@ class WorkItemStore:
                 "is_review_wi": bool(review),
                 "children": children,
                 "depends_on": [parse_wi(d) for d in depends_on] if depends_on else [],
+                "images": self._clean_files(images) if images else [],
             }
             if spec["seq"] is not None:
                 try:
@@ -1218,6 +1258,8 @@ class WorkItemStore:
             ),
         )
         wi = int(cur.lastrowid)
+        if spec.get("images"):
+            self._write_files(wi, spec["images"])
         depends_on = spec.get("depends_on") or []
         if depends_on:
             graph = self._dep_graph()
@@ -1552,11 +1594,15 @@ class WorkItemStore:
         move_to: Any = None,
         place: str = "end",
         anchor: int | None = None,
+        images: Any = None,
         author: str = "scheduler",
         dry_run: bool = False,
     ) -> dict[str, Any]:
         row = self.must_get(wi)
         atomic = self.is_atomic(wi)
+        # Images ride along with the description: the UI sends the complete
+        # list, so an empty list detaches them all.
+        files = self._clean_files(images) if images is not None else None
         # Who runs the item and where it hangs (role, lane, parent) is frozen
         # once it starts; the grade and the project are bookkeeping the user can
         # fix at any time, including after the item is done.
@@ -1666,7 +1712,13 @@ class WorkItemStore:
             updates["project_id"] = self.resolve_project(project)["id"] if project else None
 
         if dry_run:
-            return {"dry_run": True, "wi_number": wi, "updates": updates, "renumber": renumber}
+            return {
+                "dry_run": True,
+                "wi_number": wi,
+                "updates": updates,
+                "images": files,
+                "renumber": renumber,
+            }
 
         with self.db.transaction():
             for change in renumber:
@@ -1685,6 +1737,11 @@ class WorkItemStore:
                     f"UPDATE work_items SET {sets}, updated_at = ? WHERE wi_number = ?",
                     [*updates.values(), now(), wi],
                 )
+            if files is not None:
+                self._write_files(wi, files)
+                self.db.conn.execute(
+                    "UPDATE work_items SET updated_at = ? WHERE wi_number = ?", (now(), wi)
+                )
             if "project_id" in updates:
                 self._cascade_project(wi, updates["project_id"])
             if new_parent != row["parent_wi"]:
@@ -1693,7 +1750,7 @@ class WorkItemStore:
                 self._settle(new_parent)
             self._bump()
             self.add_event(wi, None, "update", updates)
-        return {"wi_number": wi, "updates": updates, "renumbered": renumber}
+        return {"wi_number": wi, "updates": updates, "images": files, "renumbered": renumber}
 
     @staticmethod
     def _group_rows(rows: list[dict]) -> list[dict]:
@@ -2027,6 +2084,10 @@ class WorkItemStore:
         )
         wi = int(cur.lastrowid)
         created = [wi]
+        # The next iteration reviews the same work: its images come along.
+        inherited_files = self.files_of(iteration_of)
+        if inherited_files:
+            self._write_files(wi, inherited_files)
         self.add_note(wi, "scheduler", "system", f"iteration {iteration} of {format_wi(iteration_of)}")
         for child in self.children_of(row["wi_number"]):
             created.extend(

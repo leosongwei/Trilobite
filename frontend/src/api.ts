@@ -8,6 +8,7 @@ import type {
   ModelOption,
   WbsState,
   WbsItem,
+  WbsImage,
   WbsPickItem,
   WbsTodo,
   WbsEvent,
@@ -566,6 +567,8 @@ export function saveWbsChildren(
 export interface WbsUpdateBody {
   name?: string
   description?: string
+  /** Complete image list for the description (omitted = leave untouched). */
+  images?: WbsImage[]
   depends_on?: number[]
   role?: string
   lane?: string

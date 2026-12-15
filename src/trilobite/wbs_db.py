@@ -25,7 +25,7 @@ from src.trilobite.config import get_config_dir
 
 _log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DB_FILENAME = "wbs.db"
 BACKUP_SLOTS = 3
 
@@ -166,7 +166,20 @@ CREATE INDEX idx_wi_project   ON work_items(project_id);
 CREATE INDEX idx_wi_attention ON work_items(attention) WHERE attention IS NOT NULL;
 """
 
-MIGRATIONS: dict[int, str] = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3}
+# v4: images attached to a WI description are rows, never parsed back out of
+# the text -- a description may quote markdown image syntax as an example.
+SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS wi_files (
+  wi_number INTEGER NOT NULL REFERENCES work_items(wi_number) ON DELETE CASCADE,
+  filename  TEXT    NOT NULL,
+  name      TEXT    NOT NULL DEFAULT '',
+  position  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (wi_number, filename)
+);
+CREATE INDEX IF NOT EXISTS idx_wi_files_wi ON wi_files(wi_number, position);
+"""
+
+MIGRATIONS: dict[int, str] = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4}
 
 #: Migrations that rebuild a table: they need foreign keys off (see migrate()).
 REBUILD_MIGRATIONS = frozenset({3})

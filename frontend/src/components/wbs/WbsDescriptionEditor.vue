@@ -34,8 +34,8 @@
           <img
             class="desc-thumb"
             :src="fileUrl(img.filename)"
-            :alt="img.caption"
-            :title="img.caption || img.filename"
+            :alt="img.name"
+            :title="img.name || img.filename"
             @click="lightbox = fileUrl(img.filename)"
           />
           <button
@@ -44,12 +44,12 @@
             :title="`${img.filename} — click to enlarge`"
             @click="lightbox = fileUrl(img.filename)"
           >
-            {{ img.caption || img.filename }}
+            {{ img.name || img.filename }}
           </button>
           <button
             type="button"
             class="desc-x"
-            title="Remove this image from the description"
+            title="Remove this image (and its markdown snippet) from the description"
             @click="removeImage(img.filename)"
           >
             <span class="ms ms-close"></span>
@@ -63,15 +63,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { nextTick, ref } from 'vue'
+import type { WbsImage } from '../../types'
 import { uploadWbsFile, wbsFileUrl } from '../../api'
 import { readFileAsDataURL } from '../../utils/images'
 import WbsLightbox from './WbsLightbox.vue'
-import { parseDescriptionImages, type DescriptionImage } from './descriptionImages'
+import { stripImageSnippets } from './descriptionImages'
 
 const props = withDefaults(
   defineProps<{
     modelValue: string
+    /** Images attached to the WI (the same list the item carries). */
+    images: WbsImage[]
     rows?: number
     maxlength?: number
     placeholder?: string
@@ -79,15 +82,16 @@ const props = withDefaults(
   { rows: 4, maxlength: 2000, placeholder: 'Description' },
 )
 
-const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+const emit = defineEmits<{
+  'update:modelValue': [value: string]
+  'update:images': [value: WbsImage[]]
+}>()
 
 const textarea = ref<HTMLTextAreaElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploading = ref(false)
 const error = ref('')
 const lightbox = ref<string | null>(null)
-
-const images = computed<DescriptionImage[]>(() => parseDescriptionImages(props.modelValue))
 
 function fileUrl(filename: string): string {
   return wbsFileUrl(filename)
@@ -100,25 +104,37 @@ function onInput(event: Event) {
 /** Number for the next inserted snippet: one past the highest `image N`. */
 function nextImageNumber(): number {
   let max = 0
-  for (const img of images.value) {
-    const m = /^image\s+(\d+)$/i.exec(img.caption.trim())
+  for (const img of props.images) {
+    const m = /^image\s+(\d+)$/i.exec((img.name || '').trim())
     if (m) max = Math.max(max, Number(m[1]))
   }
-  return Math.max(max, images.value.length) + 1
+  return Math.max(max, props.images.length) + 1
 }
 
-async function uploadOne(file: File): Promise<string> {
-  const dataUrl = await readFileAsDataURL(file)
-  const stored = await uploadWbsFile({
-    mime_type: file.type || 'image/png',
-    data_url: dataUrl,
-    original_name: file.name || '',
-  })
-  return stored.path
+interface Uploaded {
+  filename: string
+  path: string
+  name: string
 }
 
-function snippet(path: string, index: number): string {
-  return `![image ${index}](${path})`
+async function uploadFiles(files: File[]): Promise<Uploaded[]> {
+  const out: Uploaded[] = []
+  let index = nextImageNumber()
+  for (const file of files) {
+    const dataUrl = await readFileAsDataURL(file)
+    const stored = await uploadWbsFile({
+      mime_type: file.type || 'image/png',
+      data_url: dataUrl,
+      original_name: file.name || '',
+    })
+    const name = `image ${index++}`
+    out.push({ filename: stored.filename, path: stored.path, name })
+  }
+  return out
+}
+
+function attach(images: WbsImage[], uploaded: Uploaded[]) {
+  emit('update:images', [...images, ...uploaded.map(({ filename, name }) => ({ filename, name }))])
 }
 
 async function onPaste(event: ClipboardEvent) {
@@ -142,12 +158,9 @@ async function onPaste(event: ClipboardEvent) {
   error.value = ''
   uploading.value = true
   try {
-    let index = nextImageNumber()
-    const parts: string[] = []
-    for (const file of files) {
-      parts.push(snippet(await uploadOne(file), index++))
-    }
-    const inserted = parts.join('\n')
+    const uploaded = await uploadFiles(files)
+    const inserted = uploaded.map((u) => `![${u.name}](${u.path})`).join('\n')
+    attach(props.images, uploaded)
     emit('update:modelValue', value.slice(0, start) + inserted + value.slice(end))
     await nextTick()
     el?.focus()
@@ -172,13 +185,10 @@ async function addAtEnd(files: File[]) {
   error.value = ''
   uploading.value = true
   try {
-    let index = nextImageNumber()
-    const parts: string[] = []
-    for (const file of files) {
-      parts.push(snippet(await uploadOne(file), index++))
-    }
+    const uploaded = await uploadFiles(files)
+    const inserted = uploaded.map((u) => `![${u.name}](${u.path})`).join('\n')
+    attach(props.images, uploaded)
     const body = props.modelValue.replace(/\s+$/, '')
-    const inserted = parts.join('\n')
     emit('update:modelValue', body ? `${body}\n${inserted}` : inserted)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -187,14 +197,13 @@ async function addAtEnd(files: File[]) {
   }
 }
 
-/** Drop every snippet pointing at the image, whatever its caption became. */
+/** Detach the image and drop its markdown snippet, whatever its caption became. */
 function removeImage(filename: string) {
-  const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  // The trailing newline goes with the snippet so a snippet on its own line
-  // does not leave a blank line behind.
-  const pattern = new RegExp(`!\\[[^\\]]*\\]\\(/tmp/${escaped}\\)\\n?`, 'g')
-  const next = props.modelValue.replace(pattern, '').replace(/\s+$/, '')
-  emit('update:modelValue', next)
+  emit(
+    'update:images',
+    props.images.filter((img) => img.filename !== filename),
+  )
+  emit('update:modelValue', stripImageSnippets(props.modelValue, [filename]))
 }
 </script>
 
