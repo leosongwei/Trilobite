@@ -137,6 +137,9 @@ export interface Session {
   wbs_lane?: string | null
   wbs_owner_wi?: number | null
   wbs_current_wi?: number | null
+  // Title path of the current WI (ancestor names joined with '.', root-only
+  // for a top-level item); shown next to the number in the WI banner.
+  wbs_current_wi_title?: string | null
 }
 
 export interface SessionInfo {
