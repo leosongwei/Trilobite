@@ -178,7 +178,7 @@
               title="Double-click to edit"
               @dblclick="startEdit"
             >
-              {{ descriptionText }}
+              {{ detail.description || '' }}
               <span v-if="!detail.description" class="block-hint">(no description)</span>
             </div>
             <div v-if="detailImages.length" class="description-images">
@@ -372,7 +372,6 @@ import WbsChildTable from './WbsChildTable.vue'
 import WbsDepEditor from './WbsDepEditor.vue'
 import WbsDescriptionEditor from './WbsDescriptionEditor.vue'
 import WbsLightbox from './WbsLightbox.vue'
-import { stripImageSnippets } from './descriptionImages'
 import type { ChildRow } from './childRows'
 
 const props = defineProps<{ wi: WbsItem | null }>()
@@ -427,12 +426,6 @@ const moveInput = ref<HTMLInputElement | null>(null)
 const form = reactive({ name: '', description: '', images: [] as WbsImage[], role: '', sequence_num: 0 })
 /** Attached images (from the item, not parsed out of the description). */
 const detailImages = computed(() => detail.value?.images ?? [])
-const descriptionText = computed(() =>
-  stripImageSnippets(
-    detail.value?.description ?? '',
-    detailImages.value.map((img) => img.filename),
-  ),
-)
 const viewLightbox = ref<string | null>(null)
 
 function loadWidth(): number {
