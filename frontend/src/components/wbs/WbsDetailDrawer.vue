@@ -150,22 +150,31 @@
           <div v-if="detail.last_error" class="last-error">{{ detail.last_error }}</div>
         </section>
 
-        <!-- description / edit -->
+        <!-- title / description: the labels stay put in both modes, and one
+             double-click turns both values into inputs -->
         <section class="block">
-          <div class="block-head">
-            <span class="block-title">Description</span>
+          <div class="prose-row">
+            <span class="prose-label">Title:</span>
+            <input
+              v-if="editing"
+              ref="nameInput"
+              v-model="form.name"
+              class="edit-input"
+              maxlength="200"
+              placeholder="Title"
+              @keydown.esc.prevent="editing = false"
+            />
+            <span
+              v-else
+              class="prose-title editable"
+              title="Double-click to edit"
+              @dblclick="startEdit"
+            >{{ detail.name }}</span>
+          </div>
+          <div class="prose-row">
+            <span class="prose-label">Description:</span>
           </div>
           <template v-if="editing">
-            <div class="edit-row">
-              <input
-                ref="nameInput"
-                v-model="form.name"
-                class="edit-input"
-                maxlength="200"
-                placeholder="Name"
-                @keydown.esc.prevent="editing = false"
-              />
-            </div>
             <WbsDescriptionEditor
               v-model="form.description"
               v-model:images="form.images"
@@ -1017,6 +1026,31 @@ const lineageNodes = computed<WbsItem[]>(() => {
   font-size: 11px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.prose-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.prose-label {
+  color: var(--text-muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.prose-title {
+  color: var(--text-bright);
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+  border-bottom: 1px dashed transparent;
+}
+.prose-title:hover {
+  border-bottom-color: var(--border-strong);
 }
 .description.editable {
   cursor: text;
