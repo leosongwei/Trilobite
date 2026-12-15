@@ -214,8 +214,6 @@ sessions, nodes with children just group them.
   coding task arrived.
 - Look before you write: find the parent with `list`/`get` (numbers, the last
   sequence number, which siblings are still running) instead of guessing ids.
-- Templates: `template.list`, then ask the user for any missing required
-  parameter; never invent parameter values.
 - Only the children of a WI are ordered. Top-level items carry no sequence
   number: they know nothing about each other and each one is runnable right
   away. Under a parent, `place:"end"` is the default and `place:"before"/"after"`

@@ -6,13 +6,6 @@
         <button class="dlg-close" title="Close" @click="close"><span class="ms ms-close"></span></button>
       </header>
 
-      <nav class="dlg-tabs">
-        <button :class="{ active: tab === 'blank' }" @click="switchTab('blank')">Blank</button>
-        <button :class="{ active: tab === 'template' }" @click="switchTab('template')">
-          From template<span v-if="invalidTemplates" class="tab-dot" title="Some templates are invalid"></span>
-        </button>
-      </nav>
-
       <div class="dlg-body">
         <!-- shared: parent / project / insertion point -->
         <div class="shared">
@@ -55,105 +48,65 @@
           <div v-if="plannedSeqHint" class="field-hint seq-hint">{{ plannedSeqHint }}</div>
         </div>
 
-        <!-- blank -->
-        <template v-if="tab === 'blank'">
-          <div class="form-row">
-            <label class="field-label required">Name</label>
-            <input v-model="name" class="input" maxlength="200" placeholder="Task name" />
-            <span class="counter">{{ name.length }}/200</span>
+        <div class="form-row">
+          <label class="field-label required">Name</label>
+          <input v-model="name" class="input" maxlength="200" placeholder="Task name" />
+          <span class="counter">{{ name.length }}/200</span>
+        </div>
+        <div class="form-row">
+          <label class="field-label">Description</label>
+          <textarea v-model="description" class="textarea" maxlength="2000" rows="3"></textarea>
+          <span class="counter">{{ description.length }}/2000</span>
+        </div>
+        <div class="form-row">
+          <label class="field-label">Role</label>
+          <input v-model="role" class="input small" placeholder="leave empty = user (you do it)" />
+          <div class="quick-roles">
+            <button v-for="r in ROLE_PRESETS" :key="r" class="chip-btn" @click="role = r">{{ r }}</button>
           </div>
-          <div class="form-row">
-            <label class="field-label">Description</label>
-            <textarea v-model="description" class="textarea" maxlength="2000" rows="3"></textarea>
-            <span class="counter">{{ description.length }}/2000</span>
-          </div>
-          <div class="form-row">
-            <label class="field-label">Role</label>
-            <input v-model="role" class="input small" placeholder="leave empty = user (you do it)" />
-            <div class="quick-roles">
-              <button v-for="r in ROLE_PRESETS" :key="r" class="chip-btn" @click="role = r">{{ r }}</button>
-            </div>
-          </div>
-          <div v-if="parentNum !== null" class="form-row">
-            <label class="field-label">Seq</label>
-            <input v-model="seqInput" class="input small" :placeholder="suggestedSeq === null ? '' : String(suggestedSeq)" />
-          </div>
-          <div v-else class="form-row">
-            <label class="field-label">Order</label>
-            <span class="field-hint">
-              Top-level WIs have no seq: they are independent, each one runs as soon as a lane is free
-            </span>
-          </div>
-          <div class="form-row">
-            <label class="field-label">Review WI</label>
-            <input v-model="isReview" type="checkbox" :disabled="hasChildRows" />
-            <span class="field-hint">
-              {{
-                hasChildRows
-                  ? 'With sub-WIs this WI is a breakdown node and cannot run as a task'
-                  : 'Human gate: you approve or reject it'
-              }}
-            </span>
-          </div>
+        </div>
+        <div v-if="parentNum !== null" class="form-row">
+          <label class="field-label">Seq</label>
+          <input v-model="seqInput" class="input small" :placeholder="suggestedSeq === null ? '' : String(suggestedSeq)" />
+        </div>
+        <div v-else class="form-row">
+          <label class="field-label">Order</label>
+          <span class="field-hint">
+            Top-level WIs have no seq: they are independent, each one runs as soon as a lane is free
+          </span>
+        </div>
+        <div class="form-row">
+          <label class="field-label">Review WI</label>
+          <input v-model="isReview" type="checkbox" :disabled="hasChildRows" />
+          <span class="field-hint">
+            {{
+              hasChildRows
+                ? 'With sub-WIs this WI is a breakdown node and cannot run as a task'
+                : 'Human gate: you approve or reject it'
+            }}
+          </span>
+        </div>
 
-          <!-- prerequisites: only existing WIs can be picked here -->
-          <div class="form-row">
-            <label class="field-label">Prerequisites</label>
-            <WbsDepEditor
-              v-model="dependsOn"
-              :items="state.wbs.items"
-              :self="parentNum"
-              :readonly="false"
-            />
-          </div>
+        <!-- prerequisites: only existing WIs can be picked here -->
+        <div class="form-row">
+          <label class="field-label">Prerequisites</label>
+          <WbsDepEditor
+            v-model="dependsOn"
+            :items="state.wbs.items"
+            :self="parentNum"
+            :readonly="false"
+          />
+        </div>
 
-          <!-- children: every row is an atomic task by default -->
-          <WbsChildTable v-model="childRows" />
-        </template>
-
-        <!-- template -->
-        <template v-else>
-          <div class="tpl-layout">
-            <div class="tpl-list">
-              <div v-if="!templates.length" class="field-hint">No templates available (~/.config/trilobite/wi_template/)</div>
-              <button
-                v-for="tpl in templates"
-                :key="tpl.id"
-                class="tpl-item"
-                :class="{ active: tpl.id === templateId, bad: tpl.errors.length > 0 }"
-                @click="templateId = tpl.id"
-              >
-                <span class="tpl-item-name">{{ tpl.name }}</span>
-                <span class="tpl-item-id mono">{{ tpl.id }}</span>
-                <span v-if="tpl.errors.length" class="tpl-item-bad">invalid</span>
-              </button>
-            </div>
-            <div class="tpl-right">
-              <div v-if="selectedTemplate?.errors.length" class="tpl-fix">
-                <div v-for="(err, i) in selectedTemplate.errors" :key="i" class="tpl-fix-line">{{ err }}</div>
-                <div class="tpl-fix-hint">
-                  Edit <code>~/.config/trilobite/wi_template/{{ selectedTemplate.id }}.yaml</code>; it reloads automatically after saving
-                </div>
-              </div>
-              <WbsTemplateForm
-                :template="selectedTemplate"
-                :parent-wi="parentNum"
-                :project-id="parentItem ? null : projectId"
-                :place="place"
-                :anchor="anchorNum"
-                @applied="onApplied"
-              />
-            </div>
-          </div>
-        </template>
+        <!-- children: every row is an atomic task by default -->
+        <WbsChildTable v-model="childRows" />
 
         <div v-if="error" class="dlg-error">{{ error }}</div>
       </div>
 
       <footer class="dlg-foot">
-        <span v-if="tab === 'template'" class="foot-hint">Create from the template tab with the button on the right</span>
         <span class="foot-spacer"></span>
-        <button v-if="tab !== 'template'" class="btn primary" :disabled="busy" @click="submit">
+        <button class="btn primary" :disabled="busy" @click="submit">
           Create
         </button>
         <button class="btn" @click="close">Cancel</button>
@@ -165,8 +118,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useStore } from '../../store'
-import type { WbsWriteResult } from '../../types'
-import WbsTemplateForm from './WbsTemplateForm.vue'
 import WbsChildTable from './WbsChildTable.vue'
 import WbsDepEditor from './WbsDepEditor.vue'
 import { childRowsToItems, type ChildRow } from './childRows'
@@ -202,9 +153,6 @@ const defaultProjectId = computed<string | null>(() => {
 
 const ROLE_PRESETS = ['builder', 'reviewer', 'user']
 
-type Tab = 'blank' | 'template'
-
-const tab = ref<Tab>('blank')
 const parentInput = ref('')
 const projectId = ref<string | null>(null)
 const place = ref<'end' | 'before' | 'after'>('end')
@@ -221,23 +169,15 @@ const childRows = ref<ChildRow[]>([])
 const dependsOn = ref<number[]>([])
 const hasChildRows = computed(() => childRows.value.length > 0)
 
-const templateId = ref<string | null>(null)
-
 const busy = ref(false)
 const error = ref('')
 
 const projects = computed(() => state.wbs.projects)
-const templates = computed(() => state.wbs.templates)
-const invalidTemplates = computed(() => templates.value.filter((t) => t.errors.length > 0).length)
-const selectedTemplate = computed(
-  () => templates.value.find((t) => t.id === templateId.value) ?? null,
-)
 
 watch(
   () => props.open,
   (open) => {
     if (!open) return
-    tab.value = 'blank'
     parentInput.value = props.parentWi ? String(props.parentWi) : ''
     projectId.value = defaultProjectId.value
     place.value = 'end'
@@ -250,23 +190,9 @@ watch(
     childRows.value = []
     dependsOn.value = []
     error.value = ''
-    templateId.value = templates.value[0]?.id ?? null
   },
   { immediate: true },
 )
-
-// Templates are loaded with the store slice; pick the first one once they land.
-watch(
-  () => state.wbs.templates.length,
-  () => {
-    if (!templateId.value) templateId.value = templates.value[0]?.id ?? null
-  },
-)
-
-function switchTab(next: Tab) {
-  tab.value = next
-  error.value = ''
-}
 
 function close() {
   emit('close')
@@ -350,7 +276,7 @@ const conflictHint = computed<{ level: 'error' | 'info'; text: string } | null>(
 })
 
 const plannedSeqHint = computed(() => {
-  if (place.value !== 'end' || tab.value === 'template') return ''
+  if (place.value !== 'end') return ''
   const seq = seqInput.value.trim() ? Number(seqInput.value) : suggestedSeq.value
   return seq ? `Sequences to be used: ${seq}` : ''
 })
@@ -420,12 +346,6 @@ async function submit() {
     busy.value = false
   }
 }
-
-function onApplied(result: WbsWriteResult) {
-  const root = result.root_wi ?? result.created?.[0]
-  if (root) emit('created', root)
-  emit('close')
-}
 </script>
 
 <style scoped>
@@ -471,39 +391,6 @@ function onApplied(result: WbsWriteResult) {
 }
 .dlg-close:hover {
   color: var(--text-bright);
-}
-.dlg-tabs {
-  display: flex;
-  border-bottom: 1px solid var(--border);
-  padding: 0 10px;
-}
-.dlg-tabs button {
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--text-muted);
-  padding: 7px 12px;
-  font-size: 12px;
-  font-family: inherit;
-  cursor: pointer;
-  position: relative;
-}
-.dlg-tabs button:hover {
-  color: var(--text-bright);
-}
-.dlg-tabs button.active {
-  color: var(--text-bright);
-  border-bottom-color: var(--accent-focus);
-  font-weight: 600;
-}
-.tab-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--amber);
-  margin-left: 4px;
-  vertical-align: middle;
 }
 .dlg-body {
   flex: 1;
@@ -631,89 +518,6 @@ function onApplied(result: WbsWriteResult) {
   background: var(--chip-amber-bg);
   color: var(--amber);
 }
-.tpl-fix-hint code {
-  font-family: ui-monospace, 'Cascadia Code', monospace;
-  background: var(--bg-widget);
-  padding: 0 3px;
-  border-radius: 2px;
-}
-.tpl-layout {
-  display: flex;
-  gap: 12px;
-  min-height: 0;
-}
-.tpl-list {
-  width: 210px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  max-height: 380px;
-  overflow-y: auto;
-}
-.tpl-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--bg-inset);
-  border: 1px solid transparent;
-  border-radius: 3px;
-  padding: 5px 8px;
-  font-size: 11px;
-  font-family: inherit;
-  color: var(--text);
-  cursor: pointer;
-  text-align: left;
-}
-.tpl-item:hover {
-  background: var(--bg-hover);
-}
-.tpl-item.active {
-  border-color: var(--accent-focus);
-  background: var(--bg-selected);
-}
-.tpl-item.bad {
-  color: var(--danger-text);
-}
-.tpl-item-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tpl-item-id {
-  font-size: 9px;
-  color: var(--text-ghost);
-}
-.tpl-item-bad {
-  font-size: 9px;
-  padding: 0 3px;
-  border-radius: 2px;
-  background: var(--chip-red-bg);
-}
-.tpl-right {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.tpl-fix {
-  border: 1px solid var(--danger-border);
-  background: var(--danger-wash);
-  border-radius: 3px;
-  padding: 6px 8px;
-}
-.tpl-fix-line {
-  font-size: 11px;
-  color: var(--danger-text);
-}
-.tpl-fix-hint {
-  margin-top: 4px;
-  font-size: 10px;
-  color: var(--text-muted);
-}
 .dlg-error {
   padding: 6px 8px;
   background: var(--danger-wash);
@@ -731,10 +535,6 @@ function onApplied(result: WbsWriteResult) {
 }
 .foot-spacer {
   flex: 1;
-}
-.foot-hint {
-  font-size: 10px;
-  color: var(--text-ghost);
 }
 .btn {
   background: var(--bg-widget);
@@ -770,13 +570,6 @@ function onApplied(result: WbsWriteResult) {
     max-height: 100vh;
     height: 100%;
     border-radius: 0;
-  }
-  .tpl-layout {
-    flex-direction: column;
-  }
-  .tpl-list {
-    width: 100%;
-    max-height: 140px;
   }
 }
 </style>
