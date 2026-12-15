@@ -159,7 +159,10 @@ watch(
 }
 .clean-dialog {
   position: relative;
-  width: 380px;
+  /* Fit the widest line (the "Remove sessions older than" row) so the
+     amount input and the unit select stay on one row. */
+  width: max-content;
+  min-width: 380px;
   max-width: 90vw;
   background: var(--bg-panel);
   border: 1px solid var(--border);
