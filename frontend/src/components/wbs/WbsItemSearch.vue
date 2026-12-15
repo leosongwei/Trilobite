@@ -8,7 +8,7 @@
         ref="inputEl"
         v-model="query"
         class="input small ws-input"
-        :placeholder="placeholder"
+        :placeholder="hint"
         @focus="open = true"
         @keydown.esc="close"
       />
@@ -39,7 +39,7 @@
 import { computed, ref } from 'vue'
 import type { WbsItem } from '../../types'
 import WbsStatusBadge from './WbsStatusBadge.vue'
-import { matchesFilters, type Filter, type FilterType } from './itemFilter'
+import { matchesFilters, parseActivityDuration, type Filter, type FilterType } from './itemFilter'
 
 /**
  * Reusable WorkItem search box: it speaks the same condition language as the
@@ -64,6 +64,7 @@ const TYPES: { value: FilterType; label: string }[] = [
   { value: 'status', label: 'Status' },
   { value: 'role', label: 'Role' },
   { value: 'project', label: 'Project' },
+  { value: 'activity', label: 'Activity' },
 ]
 
 const type = ref<FilterType>('name')
@@ -72,10 +73,16 @@ const negate = ref(false)
 const open = ref(false)
 const inputEl = ref<HTMLInputElement | null>(null)
 
+// "Last activity" takes a duration ("30m" / "6h" / "7d") instead of a name.
+const hint = computed(() => (type.value === 'activity' ? 'Active within (30m / 6h / 7d)' : props.placeholder))
+
 // A single condition, expressed with the shared filter model.
-const conditions = computed<Filter[]>(() =>
-  query.value.trim() ? [{ type: type.value, value: query.value.trim(), negate: negate.value }] : [],
-)
+const conditions = computed<Filter[]>(() => {
+  const value = query.value.trim()
+  if (!value) return []
+  if (type.value === 'activity' && parseActivityDuration(value) === null) return []
+  return [{ type: type.value, value, negate: negate.value }]
+})
 
 const results = computed<WbsItem[]>(() => {
   if (!conditions.value.length) return []

@@ -261,10 +261,14 @@ class WorkItemStore:
         return [dict(r) for r in rows]
 
     def add_note(self, wi: int, author: str, kind: str, text: str) -> None:
+        ts = now()
         self.db.conn.execute(
             "INSERT INTO wi_notes(wi_number, author, kind, text, created_at) VALUES (?,?,?,?,?)",
-            (wi, author, kind, text, now()),
+            (wi, author, kind, text, ts),
         )
+        # A note is activity on the item: `updated_at` is the WI's last activity
+        # time (shown as "Updated" and used by the last-activity filter).
+        self.db.conn.execute("UPDATE work_items SET updated_at = ? WHERE wi_number = ?", (ts, wi))
 
     def notes_of(self, wi: int) -> list[dict]:
         rows = self.db.conn.execute(
@@ -1204,6 +1208,7 @@ class WorkItemStore:
                     "INSERT INTO wi_deps(wi_number, requires_wi, created_at) VALUES (?,?,?)",
                     (wi, dep, ts),
                 )
+            self.db.conn.execute("UPDATE work_items SET updated_at = ? WHERE wi_number = ?", (ts, wi))
             self._bump()
             self.add_event(wi, None, "deps", {"depends_on": wanted, "was": current})
         # A changed dependency can change what is runnable right now.
