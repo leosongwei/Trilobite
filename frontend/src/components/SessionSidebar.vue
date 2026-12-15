@@ -169,7 +169,7 @@
             :disabled="exporting"
             title="导出该 session 的对话（思维链、工具调用、图片）为网页压缩包"
             @click="handleExportHtml"
-          >[export as html]</button>
+          >Export HTML</button>
         </div>
         <details v-show="!infoCollapsed">
           <summary>Allowed directories ({{ treeDirs.length }})</summary>
@@ -920,6 +920,27 @@ async function handleRemoveTreeDir(entry: DirEntry) {
   cursor: pointer;
 }
 .model-conf-btn:hover { background: var(--accent-hover); }
+
+/* Session HTML export: same filled button as Model Conf, sat at the right end
+   of the Use bwrap row. */
+.export-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  background: var(--accent);
+  color: var(--text-contrast);
+  border: none;
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.export-btn:hover { background: var(--accent-hover); }
+.export-btn:disabled {
+  background: var(--bg-widget);
+  color: var(--text-muted);
+  cursor: default;
+}
 
 .model-modal-overlay {
   position: fixed;

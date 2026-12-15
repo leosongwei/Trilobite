@@ -78,7 +78,7 @@ Vue 3 + TypeScript，构建后输出到 `src/trilobite/static/`，由 FastAPI �
 
 ## 导出会话为网页
 
-sidebar 信息面板 `Use bwrap` 那一行的右侧有 `[export as html]` 按钮（仅主 session 显示），点击即把当前 session 的**对话**（用户消息 + 图片、思维链、模型回答、工具调用与结果/diff）打包成 zip 下载。压缩包解压得到一个文件夹：`index.html` + `source/style.css` + `source/images/*`（页面只引用相对路径，纯静态、无脚本，折叠用原生 `<details>`）。导出完全在浏览器侧拼装：HTML 由 `utils/exportHtml.ts` 复用 chat 视图的 `renderMarkdown` 渲染，样式模板在 `utils/exportStyle.ts`，zip 由 `utils/zip.ts`（无第三方依赖，`CompressionStream('deflate-raw')` 压缩、无该 API 时按 store 方式写入）生成，图片字节经 `GET /api/sessions/{name}/images/{filename}` 取回。只包含对话内容，工作区文件、session `tmp/` 与 `agent.log` 都不进包。详见 `doc/product/export.md`。
+sidebar 信息面板 `Use bwrap` 那一行的右侧有 `Export HTML` 按钮（与 `Model Conf` 同款填色按钮，仅主 session 显示），点击即把当前 session 的**对话**（用户消息 + 图片、思维链、模型回答、工具调用与结果/diff）打包成 zip 下载。压缩包解压得到一个文件夹：`index.html` + `source/style.css` + `source/images/*`（页面只引用相对路径，纯静态、无脚本，折叠用原生 `<details>`）。导出完全在浏览器侧拼装：HTML 由 `utils/exportHtml.ts` 复用 chat 视图的 `renderMarkdown` 渲染，样式模板在 `utils/exportStyle.ts`，zip 由 `utils/zip.ts`（无第三方依赖，`CompressionStream('deflate-raw')` 压缩、无该 API 时按 store 方式写入）生成，图片字节经 `GET /api/sessions/{name}/images/{filename}` 取回。只包含对话内容，工作区文件、session `tmp/` 与 `agent.log` 都不进包。详见 `doc/product/export.md`。
 
 ## 上下文压缩
 
