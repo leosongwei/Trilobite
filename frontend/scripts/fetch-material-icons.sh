@@ -79,6 +79,16 @@ uv run --with fonttools --with brotli pyftsubset \
 mkdir -p "$OUT"
 mv "$TMP/subset.woff2" "$OUT/material-symbols-outlined.woff2"
 
+# Fingerprint of the icon set the subset was built from: check-material-icons.py
+# (run before `npm run build`/`dev`) compares it with icons.json to spot a
+# stale font after someone adds an icon.
+python3 - "$ICONS_JSON" "$OUT/icons.fingerprint" <<'PY'
+import hashlib, json, sys
+codepoints = sorted(i["codepoint"] for i in json.load(open(sys.argv[1])))
+digest = hashlib.sha256(",".join(codepoints).encode()).hexdigest()
+open(sys.argv[2], "w").write(digest + "\n")
+PY
+
 echo "==> Fetching Apache-2.0 license text"
 curl -fsSL "https://www.apache.org/licenses/LICENSE-2.0.txt" -o "$OUT/LICENSE"
 

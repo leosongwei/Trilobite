@@ -159,7 +159,7 @@ watch(
 }
 .clean-dialog {
   position: relative;
-  width: 380px;
+  width: 440px;
   max-width: 90vw;
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -218,9 +218,16 @@ watch(
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  /* Label + amount + unit always stay on one line; the label shrinks instead
+     of pushing the controls onto a second row. */
+  flex-wrap: nowrap;
+}
+.clean-row label {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .clean-amount {
+  flex-shrink: 0;
   width: 64px;
   padding: 3px 6px;
   background: var(--bg-widget);
@@ -231,6 +238,7 @@ watch(
   font-size: 13px;
 }
 .clean-unit {
+  flex-shrink: 0;
   padding: 3px 4px;
   background: var(--bg-widget);
   border: 1px solid var(--border);

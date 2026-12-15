@@ -60,7 +60,7 @@ Remove sessions older than: [30][days ▾]
 * `SessionSidebar.vue` — 标题行右侧 `.title-actions` 里两个 icon 按钮：垃圾桶（`ms-delete`）与主题切换。
 * `api.ts` — `getSessionsDiskUsage()`、`cleanupSessions(amount, unit)`。
 * `store.ts` — `cleanupSessions`：调用后端，若当前打开的 session 在 `removed` 里则清空当前会话状态（与 `deleteSession` 共用 `clearCurrentSession`），随后 `loadSessions()` 刷新列表。
-* `public/icons.json` + `src/icons.css` — 新增 `delete`（`e872`）图标；`frontend/scripts/fetch-material-icons.sh` 需重跑以更新子集字体（产物 gitignore）。
+* `public/icons.json` + `src/icons.css` — 新增 `delete`（`e872`）图标。子集字体是 gitignore 的产物：`frontend/scripts/check-material-icons.py`（`npm run dev`/`build` 的 pre 钩子）在 `icons.json` 与字体的 fingerprint 不一致时自动重跑 `fetch-material-icons.sh` 重新生成，避免新图标渲染成 tofu；字体 URL 的 `?v=` 查询串随重新生成递增，让浏览器丢弃缓存。
 
 ## 边界情况
 

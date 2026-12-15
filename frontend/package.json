@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
+    "predev": "python3 scripts/check-material-icons.py",
+    "prebuild": "python3 scripts/check-material-icons.py",
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
