@@ -292,22 +292,6 @@ export interface WbsState {
   auto_sessions: { running: number; limit: number; queued: number }
 }
 
-export interface WbsTemplateParam {
-  name: string
-  required: boolean
-  default: string | null
-  description: string
-}
-
-export interface WbsTemplate {
-  id: string
-  name: string
-  description: string
-  params: WbsTemplateParam[]
-  errors: string[]
-  node_count?: number
-}
-
 export interface WbsProject {
   id: string
   name: string

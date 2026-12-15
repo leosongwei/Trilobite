@@ -1,5 +1,5 @@
 import { computed, reactive } from 'vue'
-import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption, WbsItem, WbsTodo, WbsTemplate, WbsProject, WbsState } from './types'
+import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption, WbsItem, WbsTodo, WbsProject, WbsState } from './types'
 import * as api from './api'
 
 /** Main area view: the chat, the file manager, or the Work Items (WBS) panel. */
@@ -14,7 +14,6 @@ interface WbsSlice {
   dbHealth: WbsState['db_health'] | null
   items: WbsItem[]
   todo: WbsTodo | null
-  templates: WbsTemplate[]
   projects: WbsProject[]
   state: WbsState | null
   loading: boolean
@@ -90,7 +89,6 @@ const state = reactive<State>({
     dbHealth: null,
     items: [],
     todo: null,
-    templates: [],
     projects: [],
     state: null,
     loading: false,
@@ -822,16 +820,15 @@ async function fetchWbsState(since?: number): Promise<WbsState> {
   return s
 }
 
-// One round trip for the whole panel: tree list, to-do buckets, templates and
-// projects, plus the scheduler state they belong to.
+// One round trip for the whole panel: tree list, to-do buckets and projects,
+// plus the scheduler state they belong to.
 async function fetchWbsAll(): Promise<void> {
   state.wbs.loading = true
   try {
-    const [wbsState, items, todo, templates, projects] = await Promise.all([
+    const [wbsState, items, todo, projects] = await Promise.all([
       api.getWbsState(state.wbs.version >= 0 ? state.wbs.version : undefined),
       api.getWbsItems(),
       api.getWbsTodo(),
-      api.getWbsTemplates(),
       api.getWbsProjects(),
     ])
     state.wbs.state = wbsState
@@ -840,7 +837,6 @@ async function fetchWbsAll(): Promise<void> {
     state.wbs.dbHealth = wbsState.db_health
     state.wbs.items = items
     state.wbs.todo = todo
-    state.wbs.templates = templates
     state.wbs.projects = projects
     state.wbs.error = ''
   } catch (e) {
@@ -913,8 +909,6 @@ const wbsMutations = {
   retryWbsItem: (wi: number) => wbsWrite(() => api.retryWbsItem(wi)),
   commentWbsItem: (wi: number, text: string) => wbsWrite(() => api.commentWbsItem(wi, text)),
   deleteWbsItem: (wi: number) => wbsWrite(() => api.deleteWbsItem(wi)),
-  applyWbsTemplate: (templateId: string, body: Parameters<typeof api.applyWbsTemplate>[1]) =>
-    wbsWrite(() => api.applyWbsTemplate(templateId, body)),
 }
 
 export function useStore() {
@@ -937,11 +931,6 @@ export function useStore() {
 
   async function loadWbsProjects() {
     state.wbs.projects = await api.getWbsProjects()
-    state.wbsTick++
-  }
-
-  async function loadWbsTemplates() {
-    state.wbs.templates = await api.getWbsTemplates()
     state.wbsTick++
   }
 
@@ -1170,7 +1159,6 @@ export function useStore() {
     loadWbs,
     loadWbsItem,
     loadWbsProjects,
-    loadWbsTemplates,
     setWbsScheduler,
     ensureWbsPolling,
     stopWbsPolling,

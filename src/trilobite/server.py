@@ -63,7 +63,6 @@ from src.trilobite.version import get_version as get_pkg_version
 from src.trilobite.wbs_db import open_database
 from src.trilobite.wbs_scheduler import WorkItemScheduler
 from src.trilobite.wbs_store import WbsError, WorkItemStore, format_wi, parse_wi
-from src.trilobite import wi_templates
 
 app = FastAPI(title="Trilobite")
 
@@ -240,7 +239,6 @@ async def startup():
     # by default; the pause switch lives in the db (scheduler_enabled).
     db, wbs_health = open_database()
     wbs_store = WorkItemStore(db, list_projects=lambda: load_projects(get_sessions_dir()))
-    wi_templates.ensure_template_dir()
     wbs_scheduler = WorkItemScheduler(
         store=wbs_store,
         sessions_dir=get_sessions_dir(),
@@ -1258,15 +1256,6 @@ class WbsActionRequest(BaseModel):
     passed: bool | None = None
 
 
-class WbsTemplateApplyRequest(BaseModel):
-    values: dict = {}
-    parent_wi: int | None = None
-    project: str | None = None
-    place: str = "end"
-    anchor: int | None = None
-    dry_run: bool = False
-
-
 class WbsSchedulerRequest(BaseModel):
     enabled: bool
 
@@ -1394,29 +1383,6 @@ async def wbs_projects():
             }
         )
     return projects
-
-
-@app.get("/api/wbs/templates")
-async def wbs_templates():
-    return wi_templates.discover_templates()
-
-
-@app.post("/api/wbs/templates/{template_id:path}/apply")
-async def wbs_template_apply(template_id: str, req: WbsTemplateApplyRequest):
-    store = _wbs_store()
-    try:
-        return wi_templates.instantiate(
-            store,
-            template_id,
-            values=req.values,
-            parent=req.parent_wi,
-            place=req.place,
-            anchor=req.anchor,
-            project=req.project,
-            dry_run=req.dry_run,
-        )
-    except WbsError as e:
-        raise HTTPException(400, str(e))
 
 
 @app.get("/api/wbs/items")

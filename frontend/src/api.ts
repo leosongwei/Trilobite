@@ -11,7 +11,6 @@ import type {
   WbsTodo,
   WbsEvent,
   WbsProject,
-  WbsTemplate,
   WbsWriteResult,
 } from './types'
 
@@ -575,25 +574,4 @@ export function getWbsEvents(limit?: number, wi?: number): Promise<WbsEvent[]> {
 
 export function getWbsProjects(): Promise<WbsProject[]> {
   return wbsRequest('/api/wbs/projects')
-}
-
-export function getWbsTemplates(): Promise<WbsTemplate[]> {
-  return wbsRequest('/api/wbs/templates')
-}
-
-// Template ids are paths (`builtin/feature`): the backend route keeps the
-// slashes, so only the remaining characters are escaped.
-export function applyWbsTemplate(
-  templateId: string,
-  body: {
-    values: Record<string, string>
-    parent_wi?: number | null
-    project?: string | null
-    place?: string
-    anchor?: number | null
-    dry_run?: boolean
-  },
-): Promise<WbsWriteResult> {
-  const path = templateId.split('/').map(encodeURIComponent).join('/')
-  return wbsRequest(`/api/wbs/templates/${path}/apply`, wbsJson('POST', body))
 }

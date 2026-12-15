@@ -211,7 +211,7 @@ WBS_TOOL_DEF: dict = {
         "name": "wbs",
         "description": (
             "Work-item (WBS) operations: inspect and search items, create or "
-            "modify them, close your own task, apply YAML templates. Available "
+            "modify them, close your own task. Available "
             "commands differ per session type -- call {\"cmd\":\"help\"} first, "
             "and {\"cmd\":\"help\",\"args\":{\"cmd\":\"<command>\"}} for one "
             "command's arguments and an example."
