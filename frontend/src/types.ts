@@ -232,6 +232,14 @@ export interface WbsSessionLink {
   session_id: string | null
 }
 
+/** An image attached to a WI description (stored in the server's `wi_files`). */
+export interface WbsImage {
+  /** Hashed file name inside `wi_files`, e.g. `ab12cd34ef.png`. */
+  filename: string
+  /** Display label shown next to the thumbnail (defaults to `image N`). */
+  name: string
+}
+
 export interface WbsItem {
   wi_number: number
   display: string
@@ -263,6 +271,8 @@ export interface WbsItem {
   parallel_peers: number[]
   /** WIs that must be closed before this one may run (a DAG over the tree). */
   depends_on?: number[]
+  /** Images attached to the description, in insertion order. */
+  images?: WbsImage[]
   /** Prerequisites that are not finished yet (from the readiness pass). */
   pending_deps?: number[]
   deps_ok?: boolean

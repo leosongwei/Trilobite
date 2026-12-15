@@ -8,6 +8,7 @@ import type {
   ModelOption,
   WbsState,
   WbsItem,
+  WbsImage,
   WbsPickItem,
   WbsTodo,
   WbsEvent,
@@ -165,6 +166,44 @@ export async function renameSession(id: string, name: string): Promise<void> {
 
 export async function deleteSession(id: string): Promise<void> {
   await authFetch(`/api/sessions/${encode(id)}`, { method: 'DELETE' })
+}
+
+export interface SessionsDiskUsage {
+  /** Total bytes under the sessions directory. */
+  bytes: number
+}
+
+export interface SessionCleanupResult {
+  status: string
+  /** Ids of every session removed (subagent children cascaded along). */
+  removed: string[]
+  /** Sessions old enough but kept: running, sleeping, or an open WBS WI. */
+  skipped: number
+}
+
+export async function getSessionsDiskUsage(): Promise<SessionsDiskUsage> {
+  const res = await authFetch('/api/sessions/disk-usage')
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || 'Failed to compute disk usage')
+  }
+  return res.json()
+}
+
+export async function cleanupSessions(
+  amount: number,
+  unit: 'day' | 'month',
+): Promise<SessionCleanupResult> {
+  const res = await authFetch('/api/sessions/cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount, unit }),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || 'Failed to clean sessions')
+  }
+  return res.json()
 }
 
 export async function sendMessage(
@@ -528,6 +567,8 @@ export function saveWbsChildren(
 export interface WbsUpdateBody {
   name?: string
   description?: string
+  /** Complete image list for the description (omitted = leave untouched). */
+  images?: WbsImage[]
   depends_on?: number[]
   role?: string
   lane?: string
@@ -589,4 +630,19 @@ export function getWbsEvents(limit?: number, wi?: number): Promise<WbsEvent[]> {
 
 export function getWbsProjects(): Promise<WbsProject[]> {
   return wbsRequest('/api/wbs/projects')
+}
+
+/** Result of storing a WI description image in the server's `wi_files` dir. */
+export interface WbsFileUpload {
+  filename: string
+  /** The markdown target the description embeds, e.g. `/tmp/<hash>.png`. */
+  path: string
+}
+
+export function uploadWbsFile(att: ImageAttachment): Promise<WbsFileUpload> {
+  return wbsRequest('/api/wbs/files', wbsJson('POST', att))
+}
+
+export function wbsFileUrl(filename: string): string {
+  return `/api/wbs/files/${encode(filename)}`
 }

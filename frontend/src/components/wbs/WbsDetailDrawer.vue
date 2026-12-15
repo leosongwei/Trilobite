@@ -14,7 +14,11 @@
           </button>
           <span class="head-wi mono">{{ wi?.display }}</span>
           <span class="head-sep">·</span>
-          <span class="head-name" :title="wi?.name">{{ wi?.name }}</span>
+          <span
+            class="head-name"
+            :title="wi ? `${wi.name} (double-click to edit)` : ''"
+            @dblclick="startEdit"
+          >{{ wi?.name }}</span>
         </div>
         <WbsStatusBadge
           v-if="wi"
@@ -150,32 +154,56 @@
         <section class="block">
           <div class="block-head">
             <span class="block-title">Description</span>
-            <template v-if="editing">
-              <button class="act primary" :disabled="busy" @click="saveEdit">Save</button>
-              <button class="act" :disabled="busy" @click="editing = false">Cancel</button>
-            </template>
           </div>
           <template v-if="editing">
             <div class="edit-row">
-              <input v-model="form.name" class="edit-input" maxlength="200" placeholder="Name" />
+              <input
+                ref="nameInput"
+                v-model="form.name"
+                class="edit-input"
+                maxlength="200"
+                placeholder="Name"
+                @keydown.esc.prevent="editing = false"
+              />
             </div>
-            <textarea v-model="form.description" class="edit-area" maxlength="2000" rows="4" placeholder="Description"></textarea>
-            <!-- Name and description are always editable; role and seq are
-                 structure, which only a pending item may change. -->
-            <div v-if="canEditRole || canEditSeq" class="edit-row">
-              <input v-if="canEditRole" v-model="form.role" class="edit-input small" placeholder="Role" />
-              <input v-if="canEditSeq" v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="Seq" />
+            <WbsDescriptionEditor
+              v-model="form.description"
+              v-model:images="form.images"
+              :rows="4"
+              placeholder="Description"
+            />
+            <!-- Name and description are always editable; role is structure,
+                 which only a pending item may change. -->
+            <div v-if="canEditRole" class="edit-row">
+              <input v-model="form.role" class="edit-input small" placeholder="Role" />
+            </div>
+            <div class="edit-row actions">
+              <button class="act primary" :disabled="busy" @click="saveEdit">Save</button>
+              <button class="act" :disabled="busy" @click="editing = false">Cancel</button>
             </div>
           </template>
-          <div
-            v-else
-            class="description editable"
-            title="Double-click to edit"
-            @dblclick="startEdit"
-          >
-            {{ detail.description || '' }}
-            <span v-if="!detail.description" class="block-hint">(no description)</span>
-          </div>
+          <template v-else>
+            <div
+              class="description editable"
+              title="Double-click to edit"
+              @dblclick="startEdit"
+            >
+              {{ detail.description || '' }}
+              <span v-if="!detail.description" class="block-hint">(no description)</span>
+            </div>
+            <div v-if="detailImages.length" class="description-images">
+              <button
+                v-for="img in detailImages"
+                :key="img.filename"
+                class="description-image"
+                :title="`${img.filename} — click to enlarge`"
+                @click="viewLightbox = wbsFileUrl(img.filename)"
+              >
+                <img :src="wbsFileUrl(img.filename)" :alt="img.name" />
+                <span class="description-image-name">{{ img.name || img.filename }}</span>
+              </button>
+            </div>
+          </template>
         </section>
 
         <!-- prerequisites: a DAG on top of the tree -->
@@ -339,17 +367,21 @@
         </section>
       </div>
     </aside>
+    <WbsLightbox :src="viewLightbox" @close="viewLightbox = null" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import type { WbsItem, WbsPickItem } from '../../types'
+import type { WbsImage, WbsItem, WbsPickItem } from '../../types'
 import type { WbsUpdateBody } from '../../api'
+import { wbsFileUrl } from '../../api'
 import { useStore } from '../../store'
 import WbsStatusBadge from './WbsStatusBadge.vue'
 import WbsChildTable from './WbsChildTable.vue'
 import WbsDepEditor from './WbsDepEditor.vue'
+import WbsDescriptionEditor from './WbsDescriptionEditor.vue'
+import WbsLightbox from './WbsLightbox.vue'
 import type { ChildRow } from './childRows'
 
 const props = defineProps<{ wi: WbsItem | null }>()
@@ -401,7 +433,11 @@ const movePicked = ref<WbsPickItem | null>(null)
 const moveSearching = ref(false)
 const moveInput = ref<HTMLInputElement | null>(null)
 
-const form = reactive({ name: '', description: '', role: '', sequence_num: 0 })
+const form = reactive({ name: '', description: '', images: [] as WbsImage[], role: '' })
+const nameInput = ref<HTMLInputElement | null>(null)
+/** Attached images (from the item, not parsed out of the description). */
+const detailImages = computed(() => detail.value?.images ?? [])
+const viewLightbox = ref<string | null>(null)
 
 function loadWidth(): number {
   const raw = Number(localStorage.getItem(WIDTH_KEY))
@@ -562,12 +598,13 @@ const hasActions = computed(() => {
 
 function startEdit() {
   const d = detail.value
-  if (!d) return
+  if (!d || editing.value) return
   form.name = d.name
   form.description = d.description
+  form.images = (d.images ?? []).map((img) => ({ ...img }))
   form.role = d.role ?? ''
-  form.sequence_num = d.sequence_num ?? 0
   editing.value = true
+  nextTick(() => nameInput.value?.focus())
 }
 
 async function saveEdit() {
@@ -577,9 +614,12 @@ async function saveEdit() {
     error.value = 'Name cannot be empty'
     return
   }
-  const body: WbsUpdateBody = { name: form.name.trim(), description: form.description }
+  const body: WbsUpdateBody = {
+    name: form.name.trim(),
+    description: form.description,
+    images: form.images,
+  }
   if (canEditRole.value) body.role = form.role.trim()
-  if (canEditSeq.value && form.sequence_num !== d.sequence_num) body.sequence_num = form.sequence_num
   if (await run(() => patchWbsItem(d.wi_number, body))) editing.value = false
 }
 
@@ -863,6 +903,11 @@ const lineageNodes = computed<WbsItem[]>(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: text;
+  border-bottom: 1px dashed transparent;
+}
+.head-name:hover {
+  border-bottom-color: var(--border-strong);
 }
 .head-actions {
   display: flex;
@@ -989,10 +1034,49 @@ const lineageNodes = computed<WbsItem[]>(() => {
   white-space: pre-wrap;
   line-height: 1.6;
 }
+.description-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.description-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-widget);
+  border: 1px solid var(--border-widget);
+  border-radius: 3px;
+  padding: 2px 4px;
+  max-width: 240px;
+  cursor: zoom-in;
+  font-family: inherit;
+}
+.description-image:hover {
+  background: var(--bg-widget-hover);
+}
+.description-image img {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 2px;
+  flex: none;
+}
+.description-image-name {
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .edit-row {
   display: flex;
   gap: 6px;
   margin-bottom: 6px;
+}
+.edit-row.actions {
+  margin-top: 8px;
+  margin-bottom: 0;
 }
 .edit-input {
   flex: 1;

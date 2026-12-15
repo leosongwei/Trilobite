@@ -36,6 +36,7 @@ from src.trilobite.wbs_store import (
     WorkItemStore,
     format_wi,
 )
+from src.trilobite.wi_files import stage_for_session
 
 _log = logging.getLogger(__name__)
 
@@ -161,7 +162,11 @@ class WorkItemScheduler:
         if self.limiter is not None:
             # The scheduler reserved the slot; ownership moves to the run.
             agent._auto_slot_held = True
-        prompt = self.compose_task_prompt(item, agent)
+        # Images attached to the WI live under the config directory; stage them
+        # in the session's scratch dir so the model can open them.
+        attached = [entry["filename"] for entry in self.store.files_of(wi)]
+        images = stage_for_session(attached, Path(agent.session_dir) / "tmp")
+        prompt = self.compose_task_prompt(item, agent, images)
         try:
             await agent.start(prompt)
         except Exception:
@@ -208,7 +213,7 @@ class WorkItemScheduler:
         )
         return session_id, agent
 
-    def compose_task_prompt(self, row: dict, agent: Any) -> str:
+    def compose_task_prompt(self, row: dict, agent: Any, images: list[str] | None = None) -> str:
         wi = row["wi_number"]
         owner = row.get("parent_wi")
         parent = self.store.get(owner) if owner else None
@@ -233,6 +238,12 @@ class WorkItemScheduler:
             or "    (none)"
         )
         project = self.store.project_of(wi)
+        tmp_dir = Path(agent.session_dir) / "tmp"
+        image_text = (
+            "\n".join(f"    {tmp_dir / name}" for name in images)
+            if images
+            else "    (none)"
+        )
         prompt = WBS_TASK_TEMPLATE.format(
             role=row["role"] or "-",
             lane=row.get("lane") or row["role"] or "-",
@@ -248,6 +259,7 @@ class WorkItemScheduler:
             name=row["name"],
             is_review="yes" if row["is_review_wi"] else "no",
             description=row["description"] or "    (none)",
+            images=image_text,
             notes=note_text,
         )
         return prompt

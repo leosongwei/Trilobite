@@ -148,6 +148,10 @@ COMMANDS: dict[str, Command] = {
             ("project", "str", "project id / prefix / name"),
             ("limit", "int", "max rows (default 100)"),
         ],
+        notes=[
+            "the session column is the state of the lane session working that item "
+            "right now (assigned/running/stalled) — `-` means nothing is dispatching it",
+        ],
         examples=['{cmd:"list", args:{name:"project"}}', '{cmd:"list"}'],
     ),
     "create": Command(
@@ -160,7 +164,11 @@ COMMANDS: dict[str, Command] = {
             ("place", "str", '"end" (default) | "before" | "after" (under a parent WI)'),
             ("anchor", "int", "sibling WI used by place=before/after (under a parent WI)"),
             ("project", "str", "project id / unique prefix / name — top-level only"),
-            ("dry_run", "bool", "preview the sequence numbers, nothing is written"),
+            (
+                "dry_run",
+                "bool",
+                "preview the whole tree (every level) with its sequence numbers, nothing is written",
+            ),
             (
                 "items",
                 "list",
@@ -494,19 +502,29 @@ def _seq(row: dict) -> str:
     return f"{seq:>4}" if seq is not None else "   -"
 
 
-def _text_list(rows: list[dict], show_parent: bool = False) -> str:
+def _text_list(
+    rows: list[dict],
+    show_parent: bool = False,
+    dispatch: dict[int, str] | None = None,
+) -> str:
+    """One row per WI. ``dispatch`` maps a WI to the state of the lane session
+    currently working on it (``running``/``assigned``/``stalled``), so the
+    listing shows straight away which item is being dispatched right now."""
     if not rows:
         return ""
+    dispatch = dispatch or {}
     lines = []
     for row in rows:
         lane = row.get("lane_effective") or row.get("lane") or row.get("role") or "-"
         role = row.get("role") or "-"
         badge = role if lane in (None, role) else f"{role}[{lane}]"
+        state = dispatch.get(row["wi_number"], "-")
         parts = [
-            format_wi(row["wi_number"]),
-            row["status"],
+            f"{format_wi(row['wi_number']):<8}",
+            f"{row['status']:<3}",
             f"{badge:<10}",
             _seq(row),
+            f"{state:<9}",
             row["name"],
         ]
         if show_parent:
@@ -515,6 +533,20 @@ def _text_list(rows: list[dict], show_parent: bool = False) -> str:
             parts.append("·")
         lines.append("  ".join(parts))
     return "\n".join(lines)
+
+
+def _list_header(show_parent: bool) -> str:
+    parts = [
+        f"{'WI':<8}",
+        f"{'st':<3}",
+        f"{'role[lane]':<10}",
+        f"{'seq':>4}",
+        f"{'session':<9}",
+        "name",
+    ]
+    if show_parent:
+        parts.append("parent")
+    return "  ".join(parts)
 
 
 def _clip(text: str, limit: int = 1200) -> str:
@@ -607,6 +639,16 @@ def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[s
     return {"result": "\n".join(lines)}
 
 
+def _dispatch_states(store: WorkItemStore) -> dict[int, str]:
+    """WI → state of the lane session currently holding it (one query, no N+1)."""
+    states: dict[int, list[str]] = {}
+    for session in store.lane_sessions():
+        wi = session.get("current_wi")
+        if wi:
+            states.setdefault(int(wi), []).append(session["state"])
+    return {wi: ", ".join(names) for wi, names in states.items()}
+
+
 def _cmd_list(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
     store = ctx.store
     parent: Any = args.get("parent", "any")
@@ -635,7 +677,13 @@ def _cmd_list(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[
             "result": f"No work items match ({scope}{extra}). Try a broader query."
         }
     header = f"{len(rows)} item(s):"
-    return {"result": header + "\n" + _text_list(rows, show_parent=parent == "any")}
+    show_parent = parent == "any"
+    header += "\n" + _list_header(show_parent)
+    return {
+        "result": header
+        + "\n"
+        + _text_list(rows, show_parent=show_parent, dispatch=_dispatch_states(store))
+    }
 
 
 def _project_default(ctx: ToolContext, args: dict[str, Any], parent: int | None) -> Any:
@@ -686,60 +734,105 @@ def _seq_key(seq: int | None) -> tuple[bool, int]:
     return (seq is not None, seq or 0)
 
 
-def _group_summary(store: WorkItemStore, created: list[int]) -> str:
-    rows = [store.get(wi) for wi in created]
-    rows = [r for r in rows if r]
+def _member_label(row: dict) -> str:
+    extra = f", lane {row['lane']}" if row["lane"] else ""
+    review = ", review" if row["is_review_wi"] else ""
+    return f"{format_wi(row['wi_number'])} {row['name']} ({row['role'] or '-'}{extra}{review})"
+
+
+def _level_lines(members: list[dict]) -> list[str]:
+    """One line per sequence grade of a single task list, parallel members together."""
     groups: dict[int | None, list[dict]] = {}
-    for row in rows:
+    for row in members:
         groups.setdefault(row["sequence_num"], []).append(row)
-    parts = []
-    for seq, members in sorted(groups.items(), key=lambda item: _seq_key(item[0])):
-        described = ", ".join(
-            f"{format_wi(m['wi_number'])} "
-            f"{m['name']} ({m['role'] or '-'}"
-            + (f", lane {m['lane']}" if m["lane"] else "")
-            + (", review" if m["is_review_wi"] else "")
-            + ")"
-            for m in members
-        )
+    out: list[str] = []
+    for seq, group in sorted(groups.items(), key=lambda item: _seq_key(item[0])):
+        described = ", ".join(_member_label(m) for m in group)
         if seq is None:
-            parts.append(f"top level, no seq (each runs as soon as a lane is free): {described}")
-        elif len(members) > 1:
-            parts.append(
-                f"seq {seq} in parallel: {described} ({len(members)} sessions will start together)"
+            out.append(f"  {described}")
+        elif len(group) > 1:
+            out.append(
+                f"  seq {seq} in parallel ({len(group)} sessions start together): {described}"
             )
         else:
-            parts.append(f"seq {seq}: {described}")
-    return "; ".join(parts)
+            out.append(f"  seq {seq}: {described}")
+    return out
+
+
+def _group_summary(store: WorkItemStore, created: list[int]) -> str:
+    """Describe what was created, one block per parent.
+
+    Sequence numbers only order children of the same parent, so grouping by
+    parent keeps the two levels apart: items that merely share a number under
+    different parents are no longer printed as one parallel grade.
+    """
+    rows = [store.get(wi) for wi in created]
+    rows = [r for r in rows if r]
+    by_parent: dict[int | None, list[dict]] = {}
+    for row in rows:
+        by_parent.setdefault(row["parent_wi"], []).append(row)
+    lines: list[str] = []
+    for parent, members in by_parent.items():
+        if parent is None:
+            lines.append("top level (unordered: each one runs as soon as a lane is free):")
+        else:
+            lines.append(f"under {format_wi(parent)}:")
+        lines.extend(_level_lines(members))
+    return "\n".join(lines)
+
+
+def _plan_node_lines(node: dict, depth: int, lines: list[str]) -> None:
+    indent = "  " * depth
+    seq = node["sequence_num"]
+    prefix = f"{seq:>4}  " if seq is not None else "   -  "
+    extra = f", lane {node['lane']}" if node["lane"] else ""
+    review = ", review" if node["is_review_wi"] else ""
+    waits = ""
+    if node.get("depends_on"):
+        waits = "  waits for " + ", ".join(format_wi(d) for d in node["depends_on"])
+    lines.append(f"{indent}{prefix}{node['name']} ({node['role'] or '-'}{extra}{review}){waits}")
+    for child in node["children"]:
+        _plan_node_lines(child, depth + 1, lines)
+
+
+def _plan_parallel_notes(planned: list[dict], where: str) -> list[str]:
+    """Call out every level that holds more than one item in the same grade."""
+    notes: list[str] = []
+
+    def walk(level: list[dict], label: str) -> None:
+        counts: dict[int, int] = {}
+        for node in level:
+            seq = node["sequence_num"]
+            if seq is not None:
+                counts[seq] = counts.get(seq, 0) + 1
+        shared = [f"seq {seq} ×{count}" for seq, count in sorted(counts.items()) if count > 1]
+        if shared:
+            notes.append(
+                f"{label}: {', '.join(shared)} run in parallel (separate sessions start together)"
+            )
+        for node in level:
+            if node["children"]:
+                walk(node["children"], f'"{node["name"]}"')
+
+    walk(planned, where)
+    return notes
 
 
 def _describe_plan(store: WorkItemStore, result: dict) -> str:
     parent = result.get("parent_wi")
     where = f"under {format_wi(parent)}" if parent else "at the top level"
     planned = result["planned"]
-    parts = []
+    head = f"Dry run (nothing written): {where}"
+    if not parent:
+        head += " (unordered: each one runs as soon as a lane is free)"
+    lines = [head]
     for node in planned:
-        extra = f", lane {node['lane']}" if node["lane"] else ""
-        review = ", review" if node["is_review_wi"] else ""
-        seq = node["sequence_num"]
-        prefix = f"{seq} " if seq is not None else ""
-        parts.append(f"{prefix}{node['name']} ({node['role'] or '-'}{extra}{review})")
-    groups: dict[int | None, int] = {}
-    for node in planned:
-        groups[node["sequence_num"]] = groups.get(node["sequence_num"], 0) + 1
-    parallel = [
-        f"seq {seq} ×{count}"
-        for seq, count in sorted(groups.items(), key=lambda item: _seq_key(item[0]))
-        if seq is not None and count > 1
-    ]
-    text = f'Dry run (nothing written): {where} → ' + ", ".join(parts) + "."
-    if None in groups:
-        text += " Top-level items are unordered: each one is runnable right away."
-    if parallel:
-        text += " Parallel: " + ", ".join(parallel) + " (these start together)."
+        _plan_node_lines(node, 1, lines)
+    lines.extend(_plan_parallel_notes(planned, where))
     if result.get("renumber"):
-        text += f" Would renumber {len(result['renumber'])} sibling item(s)."
-    return text
+        lines.append(f"Would renumber {len(result['renumber'])} sibling item(s).")
+    lines.append("Nothing exists yet: WI numbers appear once you create the tree.")
+    return "\n".join(lines)
 
 
 def _cmd_update(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
