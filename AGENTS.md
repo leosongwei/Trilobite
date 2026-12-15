@@ -48,7 +48,7 @@ Trilobite 是一个 coding agent，通过 OpenAI 兼容 API 调用 LLM（默认 
 Vue 3 + TypeScript，构建后输出到 `src/trilobite/static/`，由 FastAPI 直接 serve。
 
 * `main.ts` -- 入口
-* `App.vue` -- 根组件，布局 sidebar + chat + token bar；subagent 顶栏（返回父 session、类型标签、sealed 只读）；permission/subagent_permission 审批横幅
+* `App.vue` -- 根组件，布局 sidebar + chat + token bar；chat 上方的顶部状态条叠成一列（`.top-bars`：subagent 栏（返回父 session、类型标签、sealed 只读）、WBS 会话的 WI 横幅（点 WI 号码跳 WorkItems 详情）、sleep_until 挂起横幅，可同时出现）；permission/subagent_permission 审批横幅
 * `store.ts` - 全局状态：sessions、chat items、SSE 订阅流处理（`init` 重建对话、事件驱动 isStreaming、断线自动重连）、subagent 状态、VLM 开关、`fs_changed` 触发的文件刷新 tick；session 列表 3s 轮询
 * `api.ts` -- HTTP API 封装（会话 CRUD、消息/图片、mode、permission、revert、interrupt、stream 订阅等）
 * `types.ts` -- TypeScript 类型定义（SSEEvent 联合、HistoryMessage、SubagentChild、DiffRow 等）

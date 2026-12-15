@@ -293,6 +293,18 @@ watch(
   { immediate: true },
 )
 
+// Another view (the current session's WI banner) asked for a WI: show its
+// detail and consume the request so the same click works again later.
+watch(
+  () => state.wbsFocusWi,
+  (wi) => {
+    if (wi == null) return
+    state.wbsFocusWi = null
+    void refreshDetail(wi)
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
   void loadWbs()
   void loadFiltersFromDb()

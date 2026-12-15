@@ -226,6 +226,12 @@ export interface WbsSessionRef {
   current_wi: number | null
 }
 
+/** The session behind a WI: its directory exists, is gone, or never existed. */
+export interface WbsSessionLink {
+  state: 'created' | 'removed' | 'none'
+  session_id: string | null
+}
+
 export interface WbsItem {
   wi_number: number
   display: string
@@ -253,6 +259,7 @@ export interface WbsItem {
   complete_time: number | null
   updated_at: number | null
   sessions: WbsSessionRef[]
+  session?: WbsSessionLink
   parallel_peers: number[]
   /** WIs that must be closed before this one may run (a DAG over the tree). */
   depends_on?: number[]

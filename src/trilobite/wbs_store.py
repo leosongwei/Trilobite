@@ -524,6 +524,35 @@ class WorkItemStore:
         ).fetchone()
         return dict(row) if row else None
 
+    def session_of(self, wi: int) -> str | None:
+        """The session that handled a WI: its own dispatch, else its subtree's."""
+        row = self.db.conn.execute(
+            "SELECT session_id FROM wbs_events WHERE wi_number = ? AND session_id IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1",
+            (wi,),
+        ).fetchone()
+        if row:
+            return row["session_id"]
+        for child in self.children_of(wi):
+            found = self.session_of(child["wi_number"])
+            if found:
+                return found
+        return None
+
+    def wi_of_session(self, session_id: str) -> int | None:
+        """The WI a lane session works on now, else the last one it handled."""
+        lane = self.lane_session_by_session(session_id)
+        if lane and lane.get("current_wi"):
+            return lane["current_wi"]
+        row = self.db.conn.execute(
+            "SELECT wi_number FROM wbs_events WHERE session_id = ? AND wi_number IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        if row is None or self.get(row["wi_number"]) is None:
+            return None
+        return row["wi_number"]
+
     def lane_sessions(self, states: Iterable[str] | None = None) -> list[dict]:
         rows = self.db.conn.execute("SELECT * FROM wi_lane_sessions").fetchall()
         out = [dict(r) for r in rows]

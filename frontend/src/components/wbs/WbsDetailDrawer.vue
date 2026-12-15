@@ -103,6 +103,23 @@
                 <span v-else>-</span>
               </span>
             </div>
+            <div class="field">
+              <label>Session</label>
+              <span>
+                <button
+                  v-if="detail.session?.state === 'created'"
+                  class="link"
+                  :title="`Jump to session ${detail.session.session_id}`"
+                  @click="emit('openSession', detail.session.session_id!)"
+                >created</button>
+                <span
+                  v-else-if="detail.session?.state === 'removed'"
+                  class="session-gone"
+                  :title="`Session ${detail.session.session_id} was deleted`"
+                >removed</span>
+                <span v-else>none</span>
+              </span>
+            </div>
             <div class="field"><label>Atomic</label><span>{{ detail.is_atomic ? 'Yes' : 'No' }}</span></div>
             <div class="field">
               <label>Review WI</label>
@@ -1062,6 +1079,11 @@ const lineageNodes = computed<WbsItem[]>(() => {
 }
 .link:hover {
   text-decoration: underline;
+}
+/* A WI whose session was deleted: the state is worth showing, not clicking. */
+.session-gone {
+  color: var(--text-muted);
+  cursor: help;
 }
 .lineage-node.current {
   color: var(--text-bright);

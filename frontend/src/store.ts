@@ -59,6 +59,9 @@ interface State {
   wbsTick: number
   // Work item the panel has selected (detail pane).
   wbsSelected: number | null
+  // A WI another view asked the panel to show (the session's WI banner); the
+  // panel consumes it, opens its detail and clears it again.
+  wbsFocusWi: number | null
 }
 
 const state = reactive<State>({
@@ -96,6 +99,7 @@ const state = reactive<State>({
   },
   wbsTick: 0,
   wbsSelected: null,
+  wbsFocusWi: null,
 })
 
 // Whether the current session's model supports visual input. Derived from the
@@ -876,6 +880,12 @@ async function loadWbsItem(wi: number): Promise<WbsItem> {
   return item
 }
 
+/** Leave the chat, switch to the Work Items panel and show this WI's detail. */
+function openWbsItem(wi: number) {
+  state.wbsFocusWi = wi
+  state.view = 'wbs'
+}
+
 async function setWbsScheduler(enabled: boolean): Promise<void> {
   await api.setWbsScheduler(enabled)
   state.wbs.enabled = enabled
@@ -1158,6 +1168,7 @@ export function useStore() {
     loadWbsState,
     loadWbs,
     loadWbsItem,
+    openWbsItem,
     loadWbsProjects,
     setWbsScheduler,
     ensureWbsPolling,
