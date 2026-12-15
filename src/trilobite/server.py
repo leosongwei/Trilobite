@@ -368,10 +368,13 @@ async def list_sessions():
                     info["model"] = agent._model_name if agent else resolve_model_name(config, info.get("model"))
                     info["sealed"] = agent.is_sealed() if agent else bool(info.get("subagent_type"))
                     # WBS lane sessions show their lane/role badge and the WI
-                    # they are working on in the sidebar and the top banner.
+                    # they are working on in the sidebar and the top banner;
+                    # the banner also spells out the WI's title path.
                     if info.get("wbs_role"):
-                        info["wbs_current_wi"] = (
-                            wbs_store.wi_of_session(sd.name) if wbs_store else None
+                        current_wi = wbs_store.wi_of_session(sd.name) if wbs_store else None
+                        info["wbs_current_wi"] = current_wi
+                        info["wbs_current_wi_title"] = (
+                            wbs_store.title_path(current_wi) if current_wi else None
                         )
                     # A session suspended via sleep_until shows the sidebar's
                     # blue dot and sorts to the top; the target time feeds the

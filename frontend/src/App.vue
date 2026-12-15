@@ -56,6 +56,7 @@
               :title="`Open ${formatWi(wbsWi)} in Work Items`"
               @click="openWbsItem(wbsWi)"
             >{{ formatWi(wbsWi) }}</button>
+            <span v-if="wbsWiTitle" class="wi-title">{{ wbsWiTitle }}</span>
           </div>
           <div v-if="currentSessionInfo?.has_sleep" class="sleep-banner">
             <span class="sleep-text">⏳ 挂起至 {{ formatSleepUntil(currentSessionInfo.sleep_until) }}</span>
@@ -107,8 +108,10 @@ const currentSessionInfo = computed(() =>
 )
 
 // A WBS lane session works on one work item at a time; the banner carries its
-// number and links back to the detail page in the Work Items panel.
+// number (linking back to the detail page in the Work Items panel) and its
+// title path (ancestor titles joined with '.', just its own for a root WI).
 const wbsWi = computed(() => currentSessionInfo.value?.wbs_current_wi ?? null)
+const wbsWiTitle = computed(() => currentSessionInfo.value?.wbs_current_wi_title ?? '')
 
 function formatWi(n: number): string {
   return `WI${String(n).padStart(5, '0')}`

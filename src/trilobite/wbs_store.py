@@ -440,6 +440,20 @@ class WorkItemStore:
             row = parent
         return out
 
+    def title_path(self, wi: int) -> str:
+        """Ancestor names joined with ``.`` ending in the item's own name.
+
+        A root WI yields just its own name, so a single-item tree reads the
+        same either way.
+        """
+        names: list[str] = []
+        row = self.get(wi)
+        while row is not None:
+            names.append(row["name"])
+            parent_wi = row.get("parent_wi")
+            row = self.get(parent_wi) if parent_wi else None
+        return ".".join(reversed(names))
+
     def is_atomic(self, wi: int) -> bool:
         return not self.children_of(wi)
 
