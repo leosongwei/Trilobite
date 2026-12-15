@@ -40,15 +40,27 @@
       />
       <WbsView v-else-if="state.view === 'wbs'" />
       <template v-else>
-        <div v-if="state.isSubagent" class="subagent-bar">
-          <button class="back-btn" @click="goParent"><span class="ms ms-back"></span> parent</button>
-          <span class="subagent-tag" :class="state.subagentType">{{ state.subagentType }}</span>
-          <span class="subagent-title">{{ state.subagentDescription || state.currentSession }}</span>
-          <span v-if="state.sealed" class="sealed-label">finished (read-only)</span>
-        </div>
-        <div v-if="currentSessionInfo?.has_sleep" class="sleep-banner">
-          <span class="sleep-text">⏳ 挂起至 {{ formatSleepUntil(currentSessionInfo.sleep_until) }}</span>
-          <button class="wake-btn" :disabled="state.isStreaming" title="结束挂起，立即继续对话" @click="wakeNow">立即唤醒</button>
+        <!-- Top bars stack: a session can be a subagent, suspended, and the
+             lane of a work item at the same time. -->
+        <div v-if="state.isSubagent || currentSessionInfo?.has_sleep || wbsWi" class="top-bars">
+          <div v-if="state.isSubagent" class="subagent-bar">
+            <button class="back-btn" @click="goParent"><span class="ms ms-back"></span> parent</button>
+            <span class="subagent-tag" :class="state.subagentType">{{ state.subagentType }}</span>
+            <span class="subagent-title">{{ state.subagentDescription || state.currentSession }}</span>
+            <span v-if="state.sealed" class="sealed-label">finished (read-only)</span>
+          </div>
+          <div v-if="wbsWi" class="wi-banner">
+            <span class="wi-label">Work Item</span>
+            <button
+              class="wi-link"
+              :title="`Open ${formatWi(wbsWi)} in Work Items`"
+              @click="openWbsItem(wbsWi)"
+            >{{ formatWi(wbsWi) }}</button>
+          </div>
+          <div v-if="currentSessionInfo?.has_sleep" class="sleep-banner">
+            <span class="sleep-text">⏳ 挂起至 {{ formatSleepUntil(currentSessionInfo.sleep_until) }}</span>
+            <button class="wake-btn" :disabled="state.isStreaming" title="结束挂起，立即继续对话" @click="wakeNow">立即唤醒</button>
+          </div>
         </div>
         <ChatView />
         <template v-if="state.currentSession">
@@ -85,7 +97,7 @@ import type { PendingRequest } from './types'
 import { findSessionRoot } from './utils/sessions'
 import { startFaviconSync } from './utils/favicon'
 
-const { state, loadSessions, approveRequest, rejectRequest, selectSession, ensureWbsPolling, stopWbsPolling } = useStore()
+const { state, loadSessions, approveRequest, rejectRequest, selectSession, ensureWbsPolling, stopWbsPolling, openWbsItem } = useStore()
 
 // The current session's full record from the session poll; a session
 // suspended via sleep_until carries has_sleep/sleep_until which the
@@ -93,6 +105,14 @@ const { state, loadSessions, approveRequest, rejectRequest, selectSession, ensur
 const currentSessionInfo = computed(() =>
   state.sessions.find((s) => s.id === state.currentSession) ?? null,
 )
+
+// A WBS lane session works on one work item at a time; the banner carries its
+// number and links back to the detail page in the Work Items panel.
+const wbsWi = computed(() => currentSessionInfo.value?.wbs_current_wi ?? null)
+
+function formatWi(n: number): string {
+  return `WI${String(n).padStart(5, '0')}`
+}
 
 function formatSleepUntil(ts?: number | null): string {
   if (!ts) return '-'

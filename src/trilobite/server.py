@@ -306,10 +306,10 @@ async def list_sessions():
                     info["model"] = agent._model_name if agent else resolve_model_name(config, info.get("model"))
                     info["sealed"] = agent.is_sealed() if agent else bool(info.get("subagent_type"))
                     # WBS lane sessions show their lane/role badge and the WI
-                    # they are working on in the sidebar.
+                    # they are working on in the sidebar and the top banner.
                     if info.get("wbs_role"):
                         info["wbs_current_wi"] = (
-                            agent._wbs_current_wi if agent else None
+                            wbs_store.wi_of_session(sd.name) if wbs_store else None
                         )
                     # A session suspended via sleep_until shows the sidebar's
                     # blue dot and sorts to the top; the target time feeds the
@@ -1328,6 +1328,9 @@ def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None
             for session in store.lane_sessions_of(wi)
         ],
         "ready": bool(ready_ids and wi in ready_ids),
+        # The session behind the WI: its directory still exists (created), it
+        # is gone (removed), or no session ever ran this WI (none).
+        "session": _wbs_session_ref(store, wi),
     }
     if item["parent_wi"]:
         peers = [
@@ -1339,6 +1342,14 @@ def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None
     else:
         item["parallel_peers"] = []
     return item
+
+
+def _wbs_session_ref(store: WorkItemStore, wi: int) -> dict:
+    session_id = store.session_of(wi)
+    if not session_id:
+        return {"state": "none", "session_id": None}
+    exists = (get_sessions_dir() / session_id / "session.json").exists()
+    return {"state": "created" if exists else "removed", "session_id": session_id}
 
 
 def _ready_ids(store: WorkItemStore) -> set[int]:
