@@ -226,6 +226,12 @@ export interface WbsSessionRef {
   current_wi: number | null
 }
 
+/** The session behind a WI: its directory exists, is gone, or never existed. */
+export interface WbsSessionLink {
+  state: 'created' | 'removed' | 'none'
+  session_id: string | null
+}
+
 export interface WbsItem {
   wi_number: number
   display: string
@@ -253,6 +259,7 @@ export interface WbsItem {
   complete_time: number | null
   updated_at: number | null
   sessions: WbsSessionRef[]
+  session?: WbsSessionLink
   parallel_peers: number[]
   /** WIs that must be closed before this one may run (a DAG over the tree). */
   depends_on?: number[]
@@ -264,6 +271,23 @@ export interface WbsItem {
   children?: WbsItem[]
   notes?: WbsNote[]
   lineage?: WbsItem[]
+}
+
+/** A search hit: just the fields a picker row shows. */
+export interface WbsPickItem {
+  wi_number: number
+  display: string
+  parent_wi: number | null
+  name: string
+  role: string | null
+  lane: string | null
+  lane_effective: string | null
+  status: WbsItem['status']
+  review_result: WbsItem['review_result']
+  attention: string | null
+  is_atomic: boolean
+  project_id: string | null
+  project_name: string | null
 }
 
 export interface WbsNote {
@@ -290,22 +314,6 @@ export interface WbsState {
   running_count: number
   attention_count: number
   auto_sessions: { running: number; limit: number; queued: number }
-}
-
-export interface WbsTemplateParam {
-  name: string
-  required: boolean
-  default: string | null
-  description: string
-}
-
-export interface WbsTemplate {
-  id: string
-  name: string
-  description: string
-  params: WbsTemplateParam[]
-  errors: string[]
-  node_count?: number
 }
 
 export interface WbsProject {

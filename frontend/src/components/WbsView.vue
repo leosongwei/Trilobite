@@ -84,6 +84,7 @@
                 <option value="status">Status</option>
                 <option value="role">Role</option>
                 <option value="project">Project</option>
+                <option value="activity">Last activity</option>
               </select>
               <select v-if="newType === 'status'" v-model="newValue" class="select small">
                 <option v-for="s in STATUSES" :key="s" :value="s">{{ s }}</option>
@@ -91,12 +92,26 @@
               <select v-else-if="newType === 'project'" v-model="newValue" class="select small">
                 <option v-for="p in state.wbs.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
               </select>
+              <template v-else-if="newType === 'activity'">
+                <input
+                  v-model="newDuration"
+                  class="input small duration"
+                  type="number"
+                  min="1"
+                  placeholder="Within"
+                  title="Duration of the window: keep items active within the last…"
+                  @keyup.enter="addFilter"
+                />
+                <select v-model="newUnit" class="select small" title="Unit of the duration">
+                  <option v-for="u in ACTIVITY_UNITS" :key="u.value" :value="u.value">{{ u.label }}</option>
+                </select>
+              </template>
               <input v-else v-model="newValue" class="input small" placeholder="Value" @keyup.enter="addFilter" />
               <label class="neg" title="Invert: keep the items that do not match">
                 <input v-model="newNegate" type="checkbox" />
                 Not
               </label>
-              <button class="btn primary" :disabled="!newValue.trim()" @click="addFilter">Add</button>
+              <button class="btn primary" :disabled="!canAdd" @click="addFilter">Add</button>
               <button class="btn" @click="addOpen = false">Cancel</button>
             </div>
             <span class="count">{{ filtered.length }} / {{ state.wbs.items.length }}</span>
@@ -180,10 +195,13 @@ import WbsTodoPanel from './wbs/WbsTodoPanel.vue'
 import WbsDetailDrawer from './wbs/WbsDetailDrawer.vue'
 import WbsItemDialog from './wbs/WbsItemDialog.vue'
 import {
+  ACTIVITY_UNITS,
   FILTER_TYPES,
   filterLabel,
   matchesFilters,
+  parseActivityDuration,
   STATUSES,
+  type ActivityUnit,
   type Filter,
   type FilterType,
 } from './wbs/itemFilter'
@@ -228,6 +246,8 @@ const projectFilter = ref<string | null>(null)
 const addOpen = ref(false)
 const newType = ref<FilterType>('name')
 const newValue = ref('')
+const newDuration = ref('1')
+const newUnit = ref<ActivityUnit>('d')
 const newNegate = ref(false)
 const detail = ref<WbsItem | null>(null)
 const dialogOpen = ref(false)
@@ -293,6 +313,18 @@ watch(
   { immediate: true },
 )
 
+// Another view (the current session's WI banner) asked for a WI: show its
+// detail and consume the request so the same click works again later.
+watch(
+  () => state.wbsFocusWi,
+  (wi) => {
+    if (wi == null) return
+    state.wbsFocusWi = null
+    void refreshDetail(wi)
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
   void loadWbs()
   void loadFiltersFromDb()
@@ -323,9 +355,20 @@ function chipLabel(f: Filter): string {
   return filterLabel(f, (id) => state.wbs.projects.find((p) => p.id === id)?.name)
 }
 
+/** The value a condition of the current type would be created with. */
+const newFilterValue = computed(() =>
+  newType.value === 'activity' ? `${newDuration.value}${newUnit.value}` : newValue.value.trim(),
+)
+
+const canAdd = computed(() =>
+  newType.value === 'activity'
+    ? parseActivityDuration(newFilterValue.value) !== null
+    : !!newFilterValue.value,
+)
+
 function addFilter() {
-  const value = newValue.value.trim()
-  if (!value) return
+  const value = newFilterValue.value
+  if (!canAdd.value) return
   filters.value = [...filters.value, { type: newType.value, value, negate: newNegate.value }]
   newValue.value = ''
   newNegate.value = false
@@ -768,6 +811,9 @@ function reject(wi: number) {
 }
 .add-panel .input.small {
   width: 120px;
+}
+.add-panel .input.duration {
+  width: 64px;
 }
 .btn {
   background: var(--bg-widget);

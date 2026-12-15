@@ -103,6 +103,23 @@
                 <span v-else>-</span>
               </span>
             </div>
+            <div class="field">
+              <label>Session</label>
+              <span>
+                <button
+                  v-if="detail.session?.state === 'created'"
+                  class="link"
+                  :title="`Jump to session ${detail.session.session_id}`"
+                  @click="emit('openSession', detail.session.session_id!)"
+                >created</button>
+                <span
+                  v-else-if="detail.session?.state === 'removed'"
+                  class="session-gone"
+                  :title="`Session ${detail.session.session_id} was deleted`"
+                >removed</span>
+                <span v-else>none</span>
+              </span>
+            </div>
             <div class="field"><label>Atomic</label><span>{{ detail.is_atomic ? 'Yes' : 'No' }}</span></div>
             <div class="field">
               <label>Review WI</label>
@@ -240,14 +257,39 @@
           />
           <div v-if="moving" class="move-bar">
             <span>Move <span class="mono">{{ formatWi(moving) }}</span> to</span>
-            <select v-model.number="moveTarget" class="move-select">
-              <option :value="0" disabled>Select target parent WI</option>
-              <option v-for="t in moveTargets" :key="t.wi_number" :value="t.wi_number">
-                {{ t.display }} {{ t.name }}
-              </option>
-            </select>
+            <div class="move-picker">
+              <input
+                ref="moveInput"
+                class="move-input"
+                :value="moveQuery"
+                placeholder="Search WI number or name"
+                @input="onMoveInput"
+                @keydown.esc="cancelMove"
+              />
+              <div v-if="moveResults.length" class="move-results">
+                <button
+                  v-for="t in moveResults"
+                  :key="t.wi_number"
+                  class="move-row"
+                  :title="t.name"
+                  @mousedown.prevent="pickMoveTarget(t)"
+                >
+                  <span class="mono move-wi">{{ t.display }}</span>
+                  <span class="move-name">{{ t.name }}</span>
+                  <WbsStatusBadge
+                    :status="t.status"
+                    :review-result="t.review_result"
+                    :attention="t.attention"
+                  />
+                </button>
+              </div>
+              <div v-else-if="moveQuery.trim() && !moveSearching" class="move-empty">
+                No matching WorkItem
+              </div>
+            </div>
+            <span v-if="movePicked" class="move-picked">{{ movePicked.display }} {{ movePicked.name }}</span>
             <button class="act primary" :disabled="busy || !moveTarget" @click="confirmMove">Confirm</button>
-            <button class="act" @click="moving = null">Cancel</button>
+            <button class="act" @click="cancelMove">Cancel</button>
           </div>
         </section>
 
@@ -302,7 +344,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import type { WbsItem } from '../../types'
+import type { WbsItem, WbsPickItem } from '../../types'
 import type { WbsUpdateBody } from '../../api'
 import { useStore } from '../../store'
 import WbsStatusBadge from './WbsStatusBadge.vue'
@@ -324,6 +366,7 @@ const emit = defineEmits<{
 const {
   state,
   loadWbsItem,
+  searchWbsItems,
   patchWbsItem,
   moveWbsItem,
   closeWbsItem,
@@ -350,7 +393,13 @@ const MIN_WIDTH = 460
 const width = ref(loadWidth())
 /** Children being typed into the table; they become WIs on Add. */
 const newChildren = ref<ChildRow[]>([])
+/** Move target picked from the search hits; 0 = nothing picked yet. */
 const moveTarget = ref(0)
+const moveQuery = ref('')
+const moveResults = ref<WbsPickItem[]>([])
+const movePicked = ref<WbsPickItem | null>(null)
+const moveSearching = ref(false)
+const moveInput = ref<HTMLInputElement | null>(null)
 
 const form = reactive({ name: '', description: '', role: '', sequence_num: 0 })
 
@@ -664,34 +713,70 @@ async function saveChildren(items: Record<string, unknown>[]) {
 function startMove(child: WbsItem) {
   moving.value = child.wi_number
   moveTarget.value = 0
+  moveQuery.value = ''
+  moveResults.value = []
+  movePicked.value = null
+  nextTick(() => moveInput.value?.focus())
 }
 
-// Valid destinations: every item except the moved one and its own subtree.
-const moveTargets = computed<WbsItem[]>(() => {
-  const from = moving.value
-  const d = detail.value
-  if (!from || !d) return []
-  const parentOf = new Map<number, number | null>()
-  for (const item of state.wbs.items) parentOf.set(item.wi_number, item.parent_wi)
-  const blocked = new Set<number>([from])
-  for (const item of state.wbs.items) {
-    let cur: number | null | undefined = item.wi_number
-    while (cur != null) {
-      if (cur === from) {
-        blocked.add(item.wi_number)
-        break
-      }
-      cur = parentOf.get(cur) ?? null
+function cancelMove() {
+  moving.value = null
+  stopMoveSearch()
+  moveQuery.value = ''
+  moveResults.value = []
+  movePicked.value = null
+}
+
+let moveSearchTimer: ReturnType<typeof setTimeout> | null = null
+let moveSearchSeq = 0
+
+function stopMoveSearch() {
+  if (moveSearchTimer !== null) clearTimeout(moveSearchTimer)
+  moveSearchTimer = null
+  moveSearchSeq++
+  moveSearching.value = false
+}
+
+// Typing only re-runs the search: the query goes to the server, which matches
+// the WI number or name and sends back at most 10 hits.
+function onMoveInput(event: Event) {
+  moveQuery.value = (event.target as HTMLInputElement).value
+  moveTarget.value = 0
+  movePicked.value = null
+  moveResults.value = []
+  stopMoveSearch()
+  const q = moveQuery.value.trim()
+  if (!q) return
+  const seq = moveSearchSeq
+  moveSearching.value = true
+  moveSearchTimer = setTimeout(async () => {
+    try {
+      // The moved WI and its subtree are not valid destinations.
+      const hits = await searchWbsItems(q, moving.value ?? undefined)
+      if (seq !== moveSearchSeq) return
+      moveResults.value = hits
+    } catch (e) {
+      if (seq !== moveSearchSeq) return
+      error.value = msg(e)
+    } finally {
+      if (seq === moveSearchSeq) moveSearching.value = false
     }
-  }
-  return state.wbs.items.filter((i) => !blocked.has(i.wi_number))
-})
+  }, 250)
+}
+
+function pickMoveTarget(item: WbsPickItem) {
+  moveTarget.value = item.wi_number
+  movePicked.value = item
+  moveQuery.value = item.display
+  moveResults.value = []
+  stopMoveSearch()
+}
 
 async function confirmMove() {
   const from = moving.value
   if (!from || !moveTarget.value) return
   if (await run(() => moveWbsItem(from, { move_to: moveTarget.value, place: 'end' }))) {
-    moving.value = null
+    cancelMove()
   }
 }
 
@@ -990,7 +1075,13 @@ const lineageNodes = computed<WbsItem[]>(() => {
   color: var(--text-faint);
   flex-wrap: wrap;
 }
-.move-select {
+.move-picker {
+  position: relative;
+  flex: 1;
+  min-width: 180px;
+}
+.move-input {
+  width: 100%;
   background: var(--bg-input);
   color: var(--text);
   border: 1px solid var(--border-strong);
@@ -998,7 +1089,74 @@ const lineageNodes = computed<WbsItem[]>(() => {
   padding: 3px 6px;
   font-size: 11px;
   font-family: inherit;
-  max-width: 240px;
+}
+.move-results {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin-top: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.move-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--border-faint);
+  color: var(--text);
+  font-size: 11px;
+  font-family: inherit;
+  text-align: left;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+.move-row:last-child {
+  border-bottom: none;
+}
+.move-row:hover {
+  background: var(--bg-hover);
+}
+.move-wi {
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+.move-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-bright);
+}
+.move-empty {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin-top: 2px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-ghost);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.move-picked {
+  color: var(--text-bright);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .notes {
   display: flex;
@@ -1062,6 +1220,11 @@ const lineageNodes = computed<WbsItem[]>(() => {
 }
 .link:hover {
   text-decoration: underline;
+}
+/* A WI whose session was deleted: the state is worth showing, not clicking. */
+.session-gone {
+  color: var(--text-muted);
+  cursor: help;
 }
 .lineage-node.current {
   color: var(--text-bright);

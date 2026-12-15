@@ -63,7 +63,6 @@ from src.trilobite.version import get_version as get_pkg_version
 from src.trilobite.wbs_db import open_database
 from src.trilobite.wbs_scheduler import WorkItemScheduler
 from src.trilobite.wbs_store import WbsError, WorkItemStore, format_wi, parse_wi
-from src.trilobite import wi_templates
 
 app = FastAPI(title="Trilobite")
 
@@ -240,7 +239,6 @@ async def startup():
     # by default; the pause switch lives in the db (scheduler_enabled).
     db, wbs_health = open_database()
     wbs_store = WorkItemStore(db, list_projects=lambda: load_projects(get_sessions_dir()))
-    wi_templates.ensure_template_dir()
     wbs_scheduler = WorkItemScheduler(
         store=wbs_store,
         sessions_dir=get_sessions_dir(),
@@ -306,10 +304,10 @@ async def list_sessions():
                     info["model"] = agent._model_name if agent else resolve_model_name(config, info.get("model"))
                     info["sealed"] = agent.is_sealed() if agent else bool(info.get("subagent_type"))
                     # WBS lane sessions show their lane/role badge and the WI
-                    # they are working on in the sidebar.
+                    # they are working on in the sidebar and the top banner.
                     if info.get("wbs_role"):
                         info["wbs_current_wi"] = (
-                            agent._wbs_current_wi if agent else None
+                            wbs_store.wi_of_session(sd.name) if wbs_store else None
                         )
                     # A session suspended via sleep_until shows the sidebar's
                     # blue dot and sorts to the top; the target time feeds the
@@ -1258,15 +1256,6 @@ class WbsActionRequest(BaseModel):
     passed: bool | None = None
 
 
-class WbsTemplateApplyRequest(BaseModel):
-    values: dict = {}
-    parent_wi: int | None = None
-    project: str | None = None
-    place: str = "end"
-    anchor: int | None = None
-    dry_run: bool = False
-
-
 class WbsSchedulerRequest(BaseModel):
     enabled: bool
 
@@ -1328,6 +1317,9 @@ def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None
             for session in store.lane_sessions_of(wi)
         ],
         "ready": bool(ready_ids and wi in ready_ids),
+        # The session behind the WI: its directory still exists (created), it
+        # is gone (removed), or no session ever ran this WI (none).
+        "session": _wbs_session_ref(store, wi),
     }
     if item["parent_wi"]:
         peers = [
@@ -1339,6 +1331,36 @@ def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None
     else:
         item["parallel_peers"] = []
     return item
+
+
+def _wbs_session_ref(store: WorkItemStore, wi: int) -> dict:
+    # Only atomic WIs run in a session; a decomposition node never has one.
+    session_id = store.session_of(wi) if store.is_atomic(wi) else None
+    if not session_id:
+        return {"state": "none", "session_id": None}
+    exists = (get_sessions_dir() / session_id / "session.json").exists()
+    return {"state": "created" if exists else "removed", "session_id": session_id}
+
+
+def _wbs_pick_item(row: dict, project_names: dict[str, str]) -> dict:
+    """Lean projection for search results: what a picker row renders, nothing
+    that needs another query."""
+    wi = row["wi_number"]
+    return {
+        "wi_number": wi,
+        "display": format_wi(wi),
+        "parent_wi": row.get("parent_wi"),
+        "name": row["name"],
+        "role": row.get("role"),
+        "lane": row.get("lane"),
+        "lane_effective": row.get("lane_effective") or row.get("lane") or row.get("role"),
+        "status": row["status"],
+        "review_result": row.get("review_result"),
+        "attention": row.get("attention"),
+        "is_atomic": bool(row.get("is_atomic", True)),
+        "project_id": row.get("project_id"),
+        "project_name": project_names.get(row.get("project_id") or ""),
+    }
 
 
 def _ready_ids(store: WorkItemStore) -> set[int]:
@@ -1396,29 +1418,6 @@ async def wbs_projects():
     return projects
 
 
-@app.get("/api/wbs/templates")
-async def wbs_templates():
-    return wi_templates.discover_templates()
-
-
-@app.post("/api/wbs/templates/{template_id:path}/apply")
-async def wbs_template_apply(template_id: str, req: WbsTemplateApplyRequest):
-    store = _wbs_store()
-    try:
-        return wi_templates.instantiate(
-            store,
-            template_id,
-            values=req.values,
-            parent=req.parent_wi,
-            place=req.place,
-            anchor=req.anchor,
-            project=req.project,
-            dry_run=req.dry_run,
-        )
-    except WbsError as e:
-        raise HTTPException(400, str(e))
-
-
 @app.get("/api/wbs/items")
 async def wbs_items(
     name: str | None = None,
@@ -1450,6 +1449,18 @@ async def wbs_items(
         raise HTTPException(400, str(e))
     ready = _ready_ids(store)
     return [_wbs_item(store, row, ready) for row in rows]
+
+
+@app.get("/api/wbs/search")
+async def wbs_search(q: str = "", limit: int = 10, exclude_subtree: int | None = None):
+    """Picker lookup: a WI number or name substring, capped at ``limit`` rows.
+
+    Unlike ``/items`` it neither scans the tree for readiness nor runs a query
+    per row, so it stays cheap however large the WBS grows."""
+    store = _wbs_store()
+    rows = store.search_items(q, limit=limit, exclude_subtree=exclude_subtree)
+    project_names = {p.get("id"): p.get("name") for p in store.projects()}
+    return [_wbs_pick_item(row, project_names) for row in rows]
 
 
 @app.get("/api/wbs/tree")

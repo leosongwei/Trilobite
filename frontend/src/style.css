@@ -504,10 +504,17 @@ body {
   color: var(--text);
 }
 
-/* Sandbox switch: a checkbox row under the model selector. */
+/* Sandbox switch: a checkbox row under the model selector, with the
+   session HTML export button on its right. */
 .session-info .bwrap-row {
-  cursor: pointer;
   user-select: none;
+}
+.session-info .bwrap-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: pointer;
 }
 .session-info .bwrap-row input[type="checkbox"] {
   margin: 0;
@@ -959,6 +966,20 @@ body {
 .sleep-banner .wake-btn { background: var(--chip-blue-bg); color: var(--accent-soft); border: none; border-radius: 3px; padding: 3px 10px; cursor: pointer; font-size: 11px; margin-left: auto; }
 .sleep-banner .wake-btn:hover { background: var(--chip-blue-hover); }
 .sleep-banner .wake-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* Top bars stack in one column above the chat (a session can be a subagent,
+   suspended and the lane of a work item at the same time). */
+.top-bars { display: flex; flex-direction: column; }
+
+/* WBS lane session banner: the work item this session is running, linking to
+   its detail page in the Work Items panel. */
+.wi-banner { padding: 6px 12px; background: var(--bg-panel); border-bottom: 1px solid var(--border); font-size: 12px; display: flex; align-items: center; gap: 8px; }
+.wi-banner .wi-label { color: var(--text-muted); }
+.wi-banner .wi-link {
+  background: var(--chip-blue-bg); color: var(--accent-soft); border: none; border-radius: 3px;
+  padding: 3px 8px; cursor: pointer; font-size: 11px; font-family: ui-monospace, 'Cascadia Code', monospace;
+}
+.wi-banner .wi-link:hover { background: var(--chip-blue-hover); }
 
 /* ── Input ── */
 .input-area {

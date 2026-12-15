@@ -1,6 +1,9 @@
 import { computed, reactive } from 'vue'
-import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption, WbsItem, WbsTodo, WbsTemplate, WbsProject, WbsState } from './types'
+import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption, WbsItem, WbsPickItem, WbsTodo, WbsProject, WbsState } from './types'
 import * as api from './api'
+import { buildExportHtml, exportFolderName } from './utils/exportHtml'
+import { EXPORT_CSS } from './utils/exportStyle'
+import { createZip, type ZipEntry } from './utils/zip'
 
 /** Main area view: the chat, the file manager, or the Work Items (WBS) panel. */
 export type MainView = 'chat' | 'files' | 'wbs'
@@ -14,7 +17,6 @@ interface WbsSlice {
   dbHealth: WbsState['db_health'] | null
   items: WbsItem[]
   todo: WbsTodo | null
-  templates: WbsTemplate[]
   projects: WbsProject[]
   state: WbsState | null
   loading: boolean
@@ -60,6 +62,9 @@ interface State {
   wbsTick: number
   // Work item the panel has selected (detail pane).
   wbsSelected: number | null
+  // A WI another view asked the panel to show (the session's WI banner); the
+  // panel consumes it, opens its detail and clears it again.
+  wbsFocusWi: number | null
 }
 
 const state = reactive<State>({
@@ -90,7 +95,6 @@ const state = reactive<State>({
     dbHealth: null,
     items: [],
     todo: null,
-    templates: [],
     projects: [],
     state: null,
     loading: false,
@@ -98,6 +102,7 @@ const state = reactive<State>({
   },
   wbsTick: 0,
   wbsSelected: null,
+  wbsFocusWi: null,
 })
 
 // Whether the current session's model supports visual input. Derived from the
@@ -822,16 +827,15 @@ async function fetchWbsState(since?: number): Promise<WbsState> {
   return s
 }
 
-// One round trip for the whole panel: tree list, to-do buckets, templates and
-// projects, plus the scheduler state they belong to.
+// One round trip for the whole panel: tree list, to-do buckets and projects,
+// plus the scheduler state they belong to.
 async function fetchWbsAll(): Promise<void> {
   state.wbs.loading = true
   try {
-    const [wbsState, items, todo, templates, projects] = await Promise.all([
+    const [wbsState, items, todo, projects] = await Promise.all([
       api.getWbsState(state.wbs.version >= 0 ? state.wbs.version : undefined),
       api.getWbsItems(),
       api.getWbsTodo(),
-      api.getWbsTemplates(),
       api.getWbsProjects(),
     ])
     state.wbs.state = wbsState
@@ -840,7 +844,6 @@ async function fetchWbsAll(): Promise<void> {
     state.wbs.dbHealth = wbsState.db_health
     state.wbs.items = items
     state.wbs.todo = todo
-    state.wbs.templates = templates
     state.wbs.projects = projects
     state.wbs.error = ''
   } catch (e) {
@@ -880,6 +883,17 @@ async function loadWbsItem(wi: number): Promise<WbsItem> {
   return item
 }
 
+/** Leave the chat, switch to the Work Items panel and show this WI's detail. */
+function openWbsItem(wi: number) {
+  state.wbsFocusWi = wi
+  state.view = 'wbs'
+}
+
+/** Picker search over the whole tree, matched and capped on the server. */
+function searchWbsItems(q: string, excludeSubtree?: number): Promise<WbsPickItem[]> {
+  return api.searchWbsItems(q, { exclude_subtree: excludeSubtree })
+}
+
 async function setWbsScheduler(enabled: boolean): Promise<void> {
   await api.setWbsScheduler(enabled)
   state.wbs.enabled = enabled
@@ -913,8 +927,6 @@ const wbsMutations = {
   retryWbsItem: (wi: number) => wbsWrite(() => api.retryWbsItem(wi)),
   commentWbsItem: (wi: number, text: string) => wbsWrite(() => api.commentWbsItem(wi, text)),
   deleteWbsItem: (wi: number) => wbsWrite(() => api.deleteWbsItem(wi)),
-  applyWbsTemplate: (templateId: string, body: Parameters<typeof api.applyWbsTemplate>[1]) =>
-    wbsWrite(() => api.applyWbsTemplate(templateId, body)),
 }
 
 export function useStore() {
@@ -937,11 +949,6 @@ export function useStore() {
 
   async function loadWbsProjects() {
     state.wbs.projects = await api.getWbsProjects()
-    state.wbsTick++
-  }
-
-  async function loadWbsTemplates() {
-    state.wbs.templates = await api.getWbsTemplates()
     state.wbsTick++
   }
 
@@ -1056,6 +1063,50 @@ export function useStore() {
     if (s) s.use_bwrap = enabled
   }
 
+  // Export the current session as a web page archive: <folder>/index.html plus
+  // source/style.css and source/images/*. Only the conversation is exported --
+  // the session's working files, tmp dir and log stay out of the archive.
+  async function exportSessionHtml() {
+    const id = state.currentSession
+    if (!id) return
+    const s = state.sessions.find((x) => x.id === id)
+    const name = s?.name || state.subagentDescription || id
+    const { html, images } = buildExportHtml(state.chatItems, {
+      name,
+      session: id,
+      workingDir: s?.working_dir ?? '',
+      model: s?.model ?? '',
+      exportedAt: new Date(),
+    })
+    const folder = exportFolderName(name, id)
+    const encoder = new TextEncoder()
+    const entries: ZipEntry[] = [
+      { name: `${folder}/index.html`, data: encoder.encode(html) },
+      { name: `${folder}/source/style.css`, data: encoder.encode(EXPORT_CSS) },
+    ]
+    for (const filename of images) {
+      const res = await api.getImage(id, filename)
+      if (!res.ok) continue
+      entries.push({
+        name: `${folder}/source/images/${filename}`,
+        data: new Uint8Array(await res.arrayBuffer()),
+      })
+    }
+    const zip = await createZip(entries)
+    const url = URL.createObjectURL(new Blob([zip as BlobPart], { type: 'application/zip' }))
+    try {
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${folder}.zip`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+    } finally {
+      // Revoking right away can cancel the download in some browsers.
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    }
+  }
+
   async function addDir(path: string) {
     if (!state.currentSession) return
     state.additionalDirs = await api.addDir(state.currentSession, path)
@@ -1158,6 +1209,7 @@ export function useStore() {
     stopAgent,
     selectModel,
     setUseBwrap,
+    exportSessionHtml,
     addDir,
     removeDir,
     renameSession,
@@ -1169,8 +1221,9 @@ export function useStore() {
     loadWbsState,
     loadWbs,
     loadWbsItem,
+    openWbsItem,
+    searchWbsItems,
     loadWbsProjects,
-    loadWbsTemplates,
     setWbsScheduler,
     ensureWbsPolling,
     stopWbsPolling,

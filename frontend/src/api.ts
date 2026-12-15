@@ -8,10 +8,10 @@ import type {
   ModelOption,
   WbsState,
   WbsItem,
+  WbsPickItem,
   WbsTodo,
   WbsEvent,
   WbsProject,
-  WbsTemplate,
   WbsWriteResult,
 } from './types'
 
@@ -293,6 +293,12 @@ export async function getHistory(id: string): Promise<HistoryMessage[]> {
   return res.json()
 }
 
+// Raw bytes of a stored session image, used by the HTML export to copy the
+// pictures into the archive (the live chat only needs the URL as an <img src>).
+export function getImage(id: string, filename: string): Promise<Response> {
+  return authFetch(`/api/sessions/${encode(id)}/images/${encodeURIComponent(filename)}`)
+}
+
 export async function* subscribeStream(
   id: string,
   signal: AbortSignal,
@@ -471,6 +477,14 @@ export function getWbsItems(filter: WbsItemFilter = {}): Promise<WbsItem[]> {
   return wbsRequest(`/api/wbs/items${wbsQuery({ ...filter })}`)
 }
 
+/** Picker search: a WI number (`111`, `WI00111`) or a name substring. */
+export function searchWbsItems(
+  q: string,
+  opts: { limit?: number; exclude_subtree?: number } = {},
+): Promise<WbsPickItem[]> {
+  return wbsRequest(`/api/wbs/search${wbsQuery({ q, ...opts })}`)
+}
+
 export function getWbsTree(
   opts: { project_id?: string; root_wi?: number; depth?: number } = {},
 ): Promise<WbsItem[]> {
@@ -575,25 +589,4 @@ export function getWbsEvents(limit?: number, wi?: number): Promise<WbsEvent[]> {
 
 export function getWbsProjects(): Promise<WbsProject[]> {
   return wbsRequest('/api/wbs/projects')
-}
-
-export function getWbsTemplates(): Promise<WbsTemplate[]> {
-  return wbsRequest('/api/wbs/templates')
-}
-
-// Template ids are paths (`builtin/feature`): the backend route keeps the
-// slashes, so only the remaining characters are escaped.
-export function applyWbsTemplate(
-  templateId: string,
-  body: {
-    values: Record<string, string>
-    parent_wi?: number | null
-    project?: string | null
-    place?: string
-    anchor?: number | null
-    dry_run?: boolean
-  },
-): Promise<WbsWriteResult> {
-  const path = templateId.split('/').map(encodeURIComponent).join('/')
-  return wbsRequest(`/api/wbs/templates/${path}/apply`, wbsJson('POST', body))
 }

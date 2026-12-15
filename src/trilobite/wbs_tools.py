@@ -14,7 +14,6 @@ complete         —               ✓
 review           —               ✓
 create / update  ✓               —
 cancel           ✓               —
-template.*       ✓               —
 project.list     ✓               —
 ===============  ==============  ============
 
@@ -26,7 +25,6 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from src.trilobite import wi_templates
 from src.trilobite.wbs_store import (
     MAX_DEPTH,
     WbsError,
@@ -91,10 +89,6 @@ ALIASES = {
     "cmd": "cmd",
     "command": "cmd",
     "topic": "cmd",
-    "values": "values",
-    "params": "values",
-    "template": "template",
-    "template_id": "template",
     "dry_run": "dry_run",
     "dryrun": "dry_run",
     "preview": "dry_run",
@@ -276,30 +270,6 @@ COMMANDS: dict[str, Command] = {
         ],
         notes=["rejecting copies the segment since the previous review as the next iteration"],
         examples=['{cmd:"review", args:{wi:424, passed:false, notes:"error handling missing"}}'],
-    ),
-    "template.list": Command(
-        name="template.list",
-        summary="list YAML templates under ~/.config/trilobite/wi_template",
-        sessions=(MAIN,),
-        positional=[],
-        examples=['{cmd:"template.list"}'],
-    ),
-    "template.apply": Command(
-        name="template.apply",
-        summary="create a tree from a template",
-        sessions=(MAIN,),
-        positional=["template"],
-        args=[
-            ("template", "str", "template id, e.g. web/feature"),
-            ("values", "obj", "parameter values {name: value}"),
-            ("parent", "int", "parent WI (omit → top-level)"),
-            ("place", "str", '"end" (default) | "before" | "after"'),
-            ("anchor", "int", "sibling used by place=before/after"),
-            ("project", "str", "project id / prefix / name — top-level only"),
-            ("dry_run", "bool", "preview, nothing is written"),
-        ],
-        notes=["ask the user for missing required parameters — never guess"],
-        examples=['{cmd:"template.apply", args:{template:"web/feature", values:{feature:"login"}}}'],
     ),
     "project.list": Command(
         name="project.list",
@@ -893,49 +863,6 @@ def _notify_closed(ctx: ToolContext, wi: int) -> None:
             pass
 
 
-def _cmd_template_list(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
-    templates = wi_templates.discover_templates()
-    if not templates:
-        return {
-            "result": "No templates. Create ~/.config/trilobite/wi_template/<id>.yaml "
-            "(an example.yaml is seeded automatically)."
-        }
-    lines = [f"templates ({len(templates)}):"]
-    for template in templates:
-        params = ", ".join(
-            f"{p['name']}{'*' if p['required'] else ''}" for p in template["params"]
-        )
-        line = f"  {template['id']:<24} {template['name']}"
-        if params:
-            line += f"   params: {params}"
-        if template["errors"]:
-            line += f"   [INVALID: {template['errors'][0]}]"
-        lines.append(line)
-    return {"result": "\n".join(lines)}
-
-
-def _cmd_template_apply(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
-    _require(command, args, "template")
-    parent = parse_wi(args["parent"]) if args.get("parent") not in (None, "") else None
-    result = wi_templates.instantiate(
-        ctx.store,
-        str(args["template"]),
-        values=args.get("values") or {},
-        parent=parent,
-        place=str(args.get("place") or "end"),
-        anchor=parse_wi(args["anchor"]) if args.get("anchor") not in (None, "") else None,
-        project=_project_default(ctx, args, parent),
-        dry_run=_flag(args.get("dry_run")),
-    )
-    if result.get("dry_run"):
-        return {"result": _describe_plan(ctx.store, result)}
-    created = result["created"]
-    return {
-        "result": f"Created {format_wi(created[0])}…{format_wi(created[-1])} "
-        f"({len(created)} items) from template. Scheduler picks them up when their turn comes."
-    }
-
-
 def _cmd_project_list(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
     projects = ctx.store.projects()
     if not projects:
@@ -969,8 +896,6 @@ _HANDLERS: dict[str, Callable[[ToolContext, Command, dict], dict]] = {
     "cancel": _cmd_cancel,
     "complete": _cmd_complete,
     "review": _cmd_review,
-    "template.list": _cmd_template_list,
-    "template.apply": _cmd_template_apply,
     "project.list": _cmd_project_list,
 }
 
