@@ -14,7 +14,11 @@
           </button>
           <span class="head-wi mono">{{ wi?.display }}</span>
           <span class="head-sep">·</span>
-          <span class="head-name" :title="wi?.name">{{ wi?.name }}</span>
+          <span
+            class="head-name"
+            :title="wi ? `${wi.name} (double-click to edit)` : ''"
+            @dblclick="startEdit"
+          >{{ wi?.name }}</span>
         </div>
         <WbsStatusBadge
           v-if="wi"
@@ -150,21 +154,27 @@
         <section class="block">
           <div class="block-head">
             <span class="block-title">Description</span>
-            <template v-if="editing">
-              <button class="act primary" :disabled="busy" @click="saveEdit">Save</button>
-              <button class="act" :disabled="busy" @click="editing = false">Cancel</button>
-            </template>
           </div>
           <template v-if="editing">
             <div class="edit-row">
-              <input v-model="form.name" class="edit-input" maxlength="200" placeholder="Name" />
+              <input
+                ref="nameInput"
+                v-model="form.name"
+                class="edit-input"
+                maxlength="200"
+                placeholder="Name"
+                @keydown.esc.prevent="editing = false"
+              />
             </div>
             <WbsDescriptionEditor v-model="form.description" :rows="4" placeholder="Description" />
-            <!-- Name and description are always editable; role and seq are
-                 structure, which only a pending item may change. -->
-            <div v-if="canEditRole || canEditSeq" class="edit-row">
-              <input v-if="canEditRole" v-model="form.role" class="edit-input small" placeholder="Role" />
-              <input v-if="canEditSeq" v-model.number="form.sequence_num" class="edit-input tiny" type="number" placeholder="Seq" />
+            <!-- Name and description are always editable; role is structure,
+                 which only a pending item may change. -->
+            <div v-if="canEditRole" class="edit-row">
+              <input v-model="form.role" class="edit-input small" placeholder="Role" />
+            </div>
+            <div class="edit-row actions">
+              <button class="act primary" :disabled="busy" @click="saveEdit">Save</button>
+              <button class="act" :disabled="busy" @click="editing = false">Cancel</button>
             </div>
           </template>
           <template v-else>
@@ -419,7 +429,8 @@ const movePicked = ref<WbsPickItem | null>(null)
 const moveSearching = ref(false)
 const moveInput = ref<HTMLInputElement | null>(null)
 
-const form = reactive({ name: '', description: '', role: '', sequence_num: 0 })
+const form = reactive({ name: '', description: '', role: '' })
+const nameInput = ref<HTMLInputElement | null>(null)
 /** Description images: shown as thumbnails under the text, enlarged on click. */
 const detailImages = computed(() => parseDescriptionImages(detail.value?.description ?? ''))
 const descriptionText = computed(() => stripDescriptionImages(detail.value?.description ?? ''))
@@ -584,12 +595,12 @@ const hasActions = computed(() => {
 
 function startEdit() {
   const d = detail.value
-  if (!d) return
+  if (!d || editing.value) return
   form.name = d.name
   form.description = d.description
   form.role = d.role ?? ''
-  form.sequence_num = d.sequence_num ?? 0
   editing.value = true
+  nextTick(() => nameInput.value?.focus())
 }
 
 async function saveEdit() {
@@ -601,7 +612,6 @@ async function saveEdit() {
   }
   const body: WbsUpdateBody = { name: form.name.trim(), description: form.description }
   if (canEditRole.value) body.role = form.role.trim()
-  if (canEditSeq.value && form.sequence_num !== d.sequence_num) body.sequence_num = form.sequence_num
   if (await run(() => patchWbsItem(d.wi_number, body))) editing.value = false
 }
 
@@ -885,6 +895,11 @@ const lineageNodes = computed<WbsItem[]>(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: text;
+  border-bottom: 1px dashed transparent;
+}
+.head-name:hover {
+  border-bottom-color: var(--border-strong);
 }
 .head-actions {
   display: flex;
@@ -1050,6 +1065,10 @@ const lineageNodes = computed<WbsItem[]>(() => {
   display: flex;
   gap: 6px;
   margin-bottom: 6px;
+}
+.edit-row.actions {
+  margin-top: 8px;
+  margin-bottom: 0;
 }
 .edit-input {
   flex: 1;
