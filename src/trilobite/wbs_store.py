@@ -623,19 +623,13 @@ class WorkItemStore:
         return dict(row) if row else None
 
     def session_of(self, wi: int) -> str | None:
-        """The session that handled a WI: its own dispatch, else its subtree's."""
+        """The session that ran a WI (from its dispatch audit log)."""
         row = self.db.conn.execute(
             "SELECT session_id FROM wbs_events WHERE wi_number = ? AND session_id IS NOT NULL"
             " ORDER BY id DESC LIMIT 1",
             (wi,),
         ).fetchone()
-        if row:
-            return row["session_id"]
-        for child in self.children_of(wi):
-            found = self.session_of(child["wi_number"])
-            if found:
-                return found
-        return None
+        return row["session_id"] if row else None
 
     def wi_of_session(self, session_id: str) -> int | None:
         """The WI a lane session works on now, else the last one it handled."""

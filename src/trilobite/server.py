@@ -1334,7 +1334,8 @@ def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None
 
 
 def _wbs_session_ref(store: WorkItemStore, wi: int) -> dict:
-    session_id = store.session_of(wi)
+    # Only atomic WIs run in a session; a decomposition node never has one.
+    session_id = store.session_of(wi) if store.is_atomic(wi) else None
     if not session_id:
         return {"state": "none", "session_id": None}
     exists = (get_sessions_dir() / session_id / "session.json").exists()
