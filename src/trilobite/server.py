@@ -1341,6 +1341,27 @@ def _wbs_session_ref(store: WorkItemStore, wi: int) -> dict:
     return {"state": "created" if exists else "removed", "session_id": session_id}
 
 
+def _wbs_pick_item(row: dict, project_names: dict[str, str]) -> dict:
+    """Lean projection for search results: what a picker row renders, nothing
+    that needs another query."""
+    wi = row["wi_number"]
+    return {
+        "wi_number": wi,
+        "display": format_wi(wi),
+        "parent_wi": row.get("parent_wi"),
+        "name": row["name"],
+        "role": row.get("role"),
+        "lane": row.get("lane"),
+        "lane_effective": row.get("lane_effective") or row.get("lane") or row.get("role"),
+        "status": row["status"],
+        "review_result": row.get("review_result"),
+        "attention": row.get("attention"),
+        "is_atomic": bool(row.get("is_atomic", True)),
+        "project_id": row.get("project_id"),
+        "project_name": project_names.get(row.get("project_id") or ""),
+    }
+
+
 def _ready_ids(store: WorkItemStore) -> set[int]:
     ready, _ = store._readiness()
     return {row["wi_number"] for row in ready}
@@ -1427,6 +1448,18 @@ async def wbs_items(
         raise HTTPException(400, str(e))
     ready = _ready_ids(store)
     return [_wbs_item(store, row, ready) for row in rows]
+
+
+@app.get("/api/wbs/search")
+async def wbs_search(q: str = "", limit: int = 10, exclude_subtree: int | None = None):
+    """Picker lookup: a WI number or name substring, capped at ``limit`` rows.
+
+    Unlike ``/items`` it neither scans the tree for readiness nor runs a query
+    per row, so it stays cheap however large the WBS grows."""
+    store = _wbs_store()
+    rows = store.search_items(q, limit=limit, exclude_subtree=exclude_subtree)
+    project_names = {p.get("id"): p.get("name") for p in store.projects()}
+    return [_wbs_pick_item(row, project_names) for row in rows]
 
 
 @app.get("/api/wbs/tree")

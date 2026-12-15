@@ -273,6 +273,23 @@ export interface WbsItem {
   lineage?: WbsItem[]
 }
 
+/** A search hit: just the fields a picker row shows. */
+export interface WbsPickItem {
+  wi_number: number
+  display: string
+  parent_wi: number | null
+  name: string
+  role: string | null
+  lane: string | null
+  lane_effective: string | null
+  status: WbsItem['status']
+  review_result: WbsItem['review_result']
+  attention: string | null
+  is_atomic: boolean
+  project_id: string | null
+  project_name: string | null
+}
+
 export interface WbsNote {
   id: number
   wi_number: number

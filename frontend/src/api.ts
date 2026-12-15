@@ -8,6 +8,7 @@ import type {
   ModelOption,
   WbsState,
   WbsItem,
+  WbsPickItem,
   WbsTodo,
   WbsEvent,
   WbsProject,
@@ -474,6 +475,14 @@ export interface WbsItemFilter {
 
 export function getWbsItems(filter: WbsItemFilter = {}): Promise<WbsItem[]> {
   return wbsRequest(`/api/wbs/items${wbsQuery({ ...filter })}`)
+}
+
+/** Picker search: a WI number (`111`, `WI00111`) or a name substring. */
+export function searchWbsItems(
+  q: string,
+  opts: { limit?: number; exclude_subtree?: number } = {},
+): Promise<WbsPickItem[]> {
+  return wbsRequest(`/api/wbs/search${wbsQuery({ q, ...opts })}`)
 }
 
 export function getWbsTree(

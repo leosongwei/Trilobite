@@ -1,5 +1,5 @@
 import { computed, reactive } from 'vue'
-import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption, WbsItem, WbsTodo, WbsProject, WbsState } from './types'
+import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption, WbsItem, WbsPickItem, WbsTodo, WbsProject, WbsState } from './types'
 import * as api from './api'
 import { buildExportHtml, exportFolderName } from './utils/exportHtml'
 import { EXPORT_CSS } from './utils/exportStyle'
@@ -889,6 +889,11 @@ function openWbsItem(wi: number) {
   state.view = 'wbs'
 }
 
+/** Picker search over the whole tree, matched and capped on the server. */
+function searchWbsItems(q: string, excludeSubtree?: number): Promise<WbsPickItem[]> {
+  return api.searchWbsItems(q, { exclude_subtree: excludeSubtree })
+}
+
 async function setWbsScheduler(enabled: boolean): Promise<void> {
   await api.setWbsScheduler(enabled)
   state.wbs.enabled = enabled
@@ -1217,6 +1222,7 @@ export function useStore() {
     loadWbs,
     loadWbsItem,
     openWbsItem,
+    searchWbsItems,
     loadWbsProjects,
     setWbsScheduler,
     ensureWbsPolling,
