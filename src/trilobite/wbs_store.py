@@ -40,6 +40,8 @@ FILTER_TYPES = ("name", "status", "role", "project")
 FILTER_VALUE_MAX = 200
 MAX_FILTER_GROUP = 50
 MAX_FILTER_PRESETS = 30
+SEARCH_LIMIT = 10
+SEARCH_LIMIT_MAX = 50
 
 STATUS_ASN = "ASN"
 STATUS_WRK = "WRK"
@@ -110,6 +112,29 @@ def _as_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+def _like_escape(text: str) -> str:
+    """Escape ``%``/``_``/``\\`` so user text matches literally in LIKE."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+_WI_QUERY = re.compile(r"^(?:wi)?0*(\d+)$")
+
+
+def _wi_query_number(text: str) -> int | None:
+    """The WI number a picker query names (``111``/``WI00111``), if any."""
+    match = _WI_QUERY.match(text.strip().lower())
+    return int(match.group(1)) if match else None
+
+
+def _chunks(values: list[int], size: int = 500) -> Iterable[list[int]]:
+    for start in range(0, len(values), size):
+        yield values[start : start + size]
+
+
+def _placeholders(values: list[Any]) -> str:
+    return ",".join("?" * len(values))
 
 
 class WorkItemStore:
@@ -284,12 +309,36 @@ class WorkItemStore:
         if not rows:
             return rows
         deps: dict[int, list[int]] = {}
-        for row in self.db.conn.execute(
-            "SELECT wi_number, requires_wi FROM wi_deps ORDER BY requires_wi"
-        ).fetchall():
-            deps.setdefault(int(row["wi_number"]), []).append(int(row["requires_wi"]))
+        ids = [int(row["wi_number"]) for row in rows]
+        for chunk in _chunks(ids):
+            for row in self.db.conn.execute(
+                f"SELECT wi_number, requires_wi FROM wi_deps "
+                f"WHERE wi_number IN ({_placeholders(chunk)}) ORDER BY requires_wi",
+                chunk,
+            ).fetchall():
+                deps.setdefault(int(row["wi_number"]), []).append(int(row["requires_wi"]))
         for row in rows:
             row["depends_on"] = deps.get(int(row["wi_number"]), [])
+        return rows
+
+    def _decorate(self, rows: list[dict]) -> list[dict]:
+        """Add the derived fields the frontend reads, without a query per row."""
+        if not rows:
+            return rows
+        self._with_deps(rows)
+        ids = [int(row["wi_number"]) for row in rows]
+        parents: set[int] = set()
+        for chunk in _chunks(ids):
+            for row in self.db.conn.execute(
+                f"SELECT DISTINCT parent_wi FROM work_items "
+                f"WHERE parent_wi IN ({_placeholders(chunk)})",
+                chunk,
+            ).fetchall():
+                parents.add(int(row["parent_wi"]))
+        for row in rows:
+            row["display"] = format_wi(row["wi_number"])
+            row["is_atomic"] = int(row["wi_number"]) not in parents
+            row["lane_effective"] = _lane_of(row)
         return rows
 
     def deps_of(self, wi: int) -> list[int]:
@@ -367,42 +416,87 @@ class WorkItemStore:
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict]:
-        rows = self._rows()
-        child_count: dict[int, int] = {}
-        for row in rows:
-            if row["parent_wi"]:
-                child_count[row["parent_wi"]] = child_count.get(row["parent_wi"], 0) + 1
-
-        project_id = None
+        """One page of items: every filter and the page window run in SQL, so
+        the cost does not grow with the size of the tree."""
+        where: list[str] = []
+        params: list[Any] = []
+        if parent != "any":
+            if parent is None:
+                where.append("w.parent_wi IS NULL")
+            else:
+                where.append("w.parent_wi = ?")
+                params.append(int(parent))
+        if name:
+            where.append("w.name LIKE ? ESCAPE '\\'")
+            params.append(f"%{_like_escape(name)}%")
+        if status:
+            statuses = sorted({str(s) for s in status})
+            where.append(f"w.status IN ({_placeholders(statuses)})")
+            params.extend(statuses)
+        if role:
+            where.append("COALESCE(w.role, '') = ?")
+            params.append(role)
+        if lane:
+            where.append("COALESCE(NULLIF(w.lane, ''), w.role) = ?")
+            params.append(lane)
         if project:
-            project_id = self.resolve_project(project)["id"]
+            where.append("w.project_id = ?")
+            params.append(self.resolve_project(project)["id"])
+        if atomic_only:
+            where.append("NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_wi = w.wi_number)")
+        sql = "SELECT w.* FROM work_items w"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY w.wi_number DESC LIMIT ? OFFSET ?"
+        params.extend([max(0, int(limit)), max(0, int(offset))])
+        rows = [dict(r) for r in self.db.conn.execute(sql, params).fetchall()]
+        return self._decorate(rows)
 
-        statuses = set(status) if status else None
-        out = []
-        for row in rows:
-            if atomic_only and child_count.get(row["wi_number"]):
-                continue
-            if parent != "any":
-                if parent is None and row["parent_wi"] is not None:
-                    continue
-                if parent is not None and row["parent_wi"] != parent:
-                    continue
-            if name and name.lower() not in (row["name"] or "").lower():
-                continue
-            if statuses and row["status"] not in statuses:
-                continue
-            if role and (row["role"] or "") != role:
-                continue
-            if lane and _lane_of(row) != lane:
-                continue
-            if project_id and row["project_id"] != project_id:
-                continue
-            row["display"] = format_wi(row["wi_number"])
-            row["is_atomic"] = not child_count.get(row["wi_number"])
-            row["lane_effective"] = _lane_of(row)
-            out.append(row)
-        out.sort(key=lambda r: r["wi_number"], reverse=True)
-        return out[offset : offset + limit]
+    def search_items(
+        self,
+        query: Any,
+        limit: int = SEARCH_LIMIT,
+        exclude_subtree: int | None = None,
+    ) -> list[dict]:
+        """Free-text WI lookup for pickers: a WI number or a name substring,
+        matched in SQL and capped at ``limit`` rows. ``exclude_subtree`` drops
+        one WI together with its descendants (a move cannot land under itself)."""
+        text = "" if query is None else str(query).strip()
+        if not text:
+            return []
+        number = _wi_query_number(text)
+        params: list[Any] = []
+        prefix = ""
+        where: list[str] = []
+        if exclude_subtree is not None:
+            prefix = (
+                "WITH RECURSIVE blocked(wi_number) AS ("
+                " SELECT wi_number FROM work_items WHERE wi_number = ?"
+                " UNION ALL"
+                " SELECT c.wi_number FROM work_items c JOIN blocked b ON c.parent_wi = b.wi_number"
+                ") "
+            )
+            params.append(int(exclude_subtree))
+        pattern = f"%{_like_escape(text)}%"
+        if number is not None:
+            where.append("(w.wi_number = ? OR w.name LIKE ? ESCAPE '\\')")
+            params.extend([number, pattern])
+        else:
+            where.append("w.name LIKE ? ESCAPE '\\'")
+            params.append(pattern)
+        if exclude_subtree is not None:
+            where.append("w.wi_number NOT IN (SELECT wi_number FROM blocked)")
+
+        sql = f"{prefix}SELECT w.* FROM work_items w WHERE " + " AND ".join(where)
+        if number is not None:
+            sql += " ORDER BY (w.wi_number = ?) DESC, w.wi_number DESC"
+            params.append(number)
+        else:
+            sql += " ORDER BY w.wi_number DESC"
+        sql += " LIMIT ?"
+        params.append(max(1, min(int(limit), SEARCH_LIMIT_MAX)))
+        rows = [dict(r) for r in self.db.conn.execute(sql, params).fetchall()]
+        return self._decorate(rows)
 
     def inspect(self, wi: int, with_notes: bool = False, depth: int = 1) -> dict:
         row = self.must_get(wi)
