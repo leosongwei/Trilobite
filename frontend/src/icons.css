@@ -63,3 +63,4 @@
 .ms-dark-mode::before { content: "\e51c"; }
 .ms-call-split::before { content: "\e0b6"; }
 .ms-save::before { content: "\e161"; }
+.ms-delete::before { content: "\e872"; }
