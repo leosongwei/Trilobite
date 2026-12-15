@@ -1,6 +1,9 @@
 import { computed, reactive } from 'vue'
 import type { Session, ChatItem, ToolDisplay, SubagentChild, HistoryMessage, SSEEvent, TurnItem, PendingRequest, Project, ModelOption, WbsItem, WbsTodo, WbsProject, WbsState } from './types'
 import * as api from './api'
+import { buildExportHtml, exportFolderName } from './utils/exportHtml'
+import { EXPORT_CSS } from './utils/exportStyle'
+import { createZip, type ZipEntry } from './utils/zip'
 
 /** Main area view: the chat, the file manager, or the Work Items (WBS) panel. */
 export type MainView = 'chat' | 'files' | 'wbs'
@@ -1055,6 +1058,50 @@ export function useStore() {
     if (s) s.use_bwrap = enabled
   }
 
+  // Export the current session as a web page archive: <folder>/index.html plus
+  // source/style.css and source/images/*. Only the conversation is exported --
+  // the session's working files, tmp dir and log stay out of the archive.
+  async function exportSessionHtml() {
+    const id = state.currentSession
+    if (!id) return
+    const s = state.sessions.find((x) => x.id === id)
+    const name = s?.name || state.subagentDescription || id
+    const { html, images } = buildExportHtml(state.chatItems, {
+      name,
+      session: id,
+      workingDir: s?.working_dir ?? '',
+      model: s?.model ?? '',
+      exportedAt: new Date(),
+    })
+    const folder = exportFolderName(name, id)
+    const encoder = new TextEncoder()
+    const entries: ZipEntry[] = [
+      { name: `${folder}/index.html`, data: encoder.encode(html) },
+      { name: `${folder}/source/style.css`, data: encoder.encode(EXPORT_CSS) },
+    ]
+    for (const filename of images) {
+      const res = await api.getImage(id, filename)
+      if (!res.ok) continue
+      entries.push({
+        name: `${folder}/source/images/${filename}`,
+        data: new Uint8Array(await res.arrayBuffer()),
+      })
+    }
+    const zip = await createZip(entries)
+    const url = URL.createObjectURL(new Blob([zip as BlobPart], { type: 'application/zip' }))
+    try {
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${folder}.zip`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+    } finally {
+      // Revoking right away can cancel the download in some browsers.
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    }
+  }
+
   async function addDir(path: string) {
     if (!state.currentSession) return
     state.additionalDirs = await api.addDir(state.currentSession, path)
@@ -1157,6 +1204,7 @@ export function useStore() {
     stopAgent,
     selectModel,
     setUseBwrap,
+    exportSessionHtml,
     addDir,
     removeDir,
     renameSession,
