@@ -51,6 +51,9 @@ STATUS_CAN = "CAN"
 TERMINAL = (STATUS_CLS, STATUS_CAN)
 
 USER_ROLE = "user"
+# One hierarchy separator for every WI title: the session name, the banner
+# above a running session, the todo panel -- `上级标题 . 本级标题`.
+TITLE_SEP = " . "
 SESSION_STATES = ("idle", "assigned", "running", "stalled", "stopped")
 
 _ITER_SUFFIX = re.compile(r"-iter\s+\d+$")
@@ -441,7 +444,7 @@ class WorkItemStore:
         return out
 
     def title_path(self, wi: int) -> str:
-        """Ancestor names joined with ``.`` ending in the item's own name.
+        """Ancestor names joined with `TITLE_SEP` ending in the item's own name.
 
         A root WI yields just its own name, so a single-item tree reads the
         same either way.
@@ -452,7 +455,7 @@ class WorkItemStore:
             names.append(row["name"])
             parent_wi = row.get("parent_wi")
             row = self.get(parent_wi) if parent_wi else None
-        return ".".join(reversed(names))
+        return TITLE_SEP.join(reversed(names))
 
     def is_atomic(self, wi: int) -> bool:
         return not self.children_of(wi)
@@ -921,12 +924,16 @@ class WorkItemStore:
         running.sort(key=lambda r: r["wi_number"])
         need_you.sort(key=lambda r: (r["sequence_num"] or 0, r["wi_number"]))
         queued.sort(key=lambda r: (r["sequence_num"] or 0, r["wi_number"]))
-        return {
+        buckets = {
             "need_you": need_you,
             "running": running,
             "queued": queued,
             "issues": issues,
         }
+        for rows in buckets.values():
+            for row in rows:
+                row["title_path"] = self.title_path(row["wi_number"])
+        return buckets
 
     # ------------------------------------------------------------------
     # creation
