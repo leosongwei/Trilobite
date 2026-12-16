@@ -14,7 +14,7 @@
 
 * 文件树**内嵌在 sidebar**（`SessionSidebar` 底部，"Session files" 区域，仅主 session），默认展开工作区根目录——无需单独打开文件管理器即可浏览文件、查看 vs 分支的改动高亮。点击文件在 main 区域打开文件内容视图（顶栏提供"返回对话"按钮）。
 * 文件树根 = 工作区 + 授权目录 + **会话的 `/tmp`**。这个 `/tmp` 就是 agent 工具看到的那个：`use_bwrap` 开启时为 session scratch 目录（bwrap 把它 bind 到 `/tmp`），关闭时为宿主 `/tmp`；切换沙箱开关后树重建。`/tmp` 根默认折叠（宿主 `/tmp` 往往很大），悬停 title 标明是 session scratch 还是 host。
-* sidebar 中 session 列表与下方面板（会话信息 + 文件树）之间有一条**可上下拖拽的分划线**，调整两部分高度。
+* sidebar 中 session 列表与下方面板（会话信息 + 文件树）之间有一条**可上下拖拽的分划线**，调整两部分高度。拖动基于 pointer 事件，鼠标与触屏都能拖（分划线 `touch-action: none`，触屏拖动时不会顺手滚动列表；触屏上分划线加粗到 14px 方便按住，`:hover` 高亮只在支持悬停的设备生效）。
 * sidebar **宽度**可通过其右边缘的竖向分划线拖动调整（200px 到视口 40%），持久化到 localStorage；窄屏（≤768px）下 sidebar 仍是隐藏的抽屉，不显示宽度分划线。
 * 切换会话时自动关闭文件视图回到对话，文件树随之重建。
 * 文件视图布局：顶栏（Back、文件路径、base 分支下拉（仅 diff 模式）、View/Diff/Edit 切换（segmented tabs）、Save/Cancel 按钮）+ 内容区（只读高亮视图、`DiffView`、编辑 textarea 或 markdown 预览）。
