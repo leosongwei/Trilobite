@@ -13,6 +13,9 @@ system 消息的内容是四段拼接：
   Working directory: {working_dir}
   Is directory a git repo: yes/no
   Platform: linux
+  Project: {project_name}            (仅当 session 属于某个 project)
+  Secondary directories (pre-approved extra directories):   (仅当 project 有副目录)
+    - {extra_dir_1}
 </env>
 
 {system_prompt}
@@ -28,7 +31,7 @@ system 消息的内容是四段拼接：
 
 | 部分 | 来源 | 说明 |
 |------|------|------|
-| `env_block` | `Agent._build_env_block()`（`src/trilobite/agent.py`） | 动态环境块：工作目录绝对路径、是否 git 仓库、平台。放在最前面，让模型知道自己身处何处，从而优先用相对路径工作，而不是猜测绝对路径飘到工作目录外 |
+| `env_block` | `Agent._build_env_block()`（`src/trilobite/agent.py`） | 动态环境块：工作目录绝对路径、是否 git 仓库、平台；属于 project 的 session 还列出 project 名称与其副目录（secondary directories，预授权、无需审批）。放在最前面，让模型知道自己身处何处，从而优先用相对路径工作，而不是猜测绝对路径飘到工作目录外 |
 | `system_prompt` | 代码常量 `SYSTEM_PROMPT`（`src/trilobite/prompts.py`） | agent 的基础指令 |
 | `skills_listing` | `format_skill_listing()`（`src/trilobite/skills.py`） | 可用 skills 清单（name/description/path），至少包含内置 `create-skill`，只读工具 `skill` 按名加载正文。详见 [skills.md](./skills.md) |
 | `working_context` | `<working_dir>/AGENTS.md` | 如果工作目录下存在 `AGENTS.md`，将其内容用 `<AGENTS.md>` 标签包裹后追加；不存在则为空 |

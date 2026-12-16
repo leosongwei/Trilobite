@@ -26,6 +26,7 @@ from src.trilobite.config import (
 from src.trilobite.file_access import normalize_dir, normalize_dirs
 from src.trilobite.history import MessageList, TurnsView
 from src.trilobite.jsonio import write_json_atomic
+from src.trilobite.projects import get_project, project_additional_dirs
 from src.trilobite.messages import (
     CompactMarker,
     Image,
@@ -400,6 +401,13 @@ class Agent:
             # Primary session: it is the only one that can create WIs, so it is
             # the only one that gets the WBS discipline block.
             role_prompt = SYSTEM_PROMPT + "\n\n" + WBS_TOOLS_PROMPT
+        # The project this session belongs to (if any): its secondary
+        # directories are extra allowed directories, listed in the env block so
+        # the model knows about them. Read at session start like the rest of
+        # the env block; grants stay live through ``set_project_dirs``.
+        self._project_name: str | None = None
+        self._project_dirs: list[Path] = []
+        self._load_project()
         # Prepend a dynamic environment block (working dir, git, platform)
         # so the model knows where it is and prefers relative paths over
         # guessed absolute paths that drift outside the workspace.
@@ -820,14 +828,22 @@ class Agent:
         Mirrors opencode's ``<env>`` block: gives the model its concrete
         working directory and surroundings so it works with relative paths
         instead of guessing absolute paths that land outside the workspace.
+        A project's secondary directories are listed explicitly so the model
+        knows they are pre-approved secondary directories (not drift).
         """
         lines = [
             "<env>",
             f"  Working directory: {self.working_dir}",
             f"  Is directory a git repo: {'yes' if self._is_git_repo else 'no'}",
             f"  Platform: {platform.system().lower()}",
-            "</env>",
         ]
+        if self._project_name:
+            lines.append(f"  Project: {self._project_name}")
+        if self._project_dirs:
+            lines.append("  Secondary directories (pre-approved extra directories):")
+            for d in self._project_dirs:
+                lines.append(f"    - {d}")
+        lines.append("</env>")
         return "\n".join(lines)
 
     def _build_system_prompt(self) -> str:
@@ -986,12 +1002,27 @@ class Agent:
 
     @property
     def all_additional_dirs(self) -> list[Path]:
-        """Effective grants: global config dirs followed by session dirs."""
+        """Effective grants: global config dirs, project secondary dirs, session dirs."""
         out = list(self._global_dirs)
+        for d in self._project_dirs:
+            if d not in out:
+                out.append(d)
         for d in self._additional_dirs:
             if d not in out:
                 out.append(d)
         return out
+
+    def set_project_dirs(self, dirs: list[str]) -> None:
+        """Replace the project's secondary-directory grants, canonicalized.
+
+        Kept in sync to running subagents so they share the project's
+        pre-approved directories.
+        """
+        old = self._project_dirs
+        self._project_dirs = normalize_dirs(dirs, self.working_dir)
+        if self._children and self._project_dirs != old:
+            for c in list(self._children):
+                c.set_project_dirs([str(d) for d in self._project_dirs])
 
     def set_additional_dirs(self, dirs: list[str]):
         """Replace the allowed-directory grants, canonicalized and deduped.
@@ -1765,8 +1796,10 @@ class Agent:
         snapshot["description"] = self._description
         snapshot["enable_vl"] = self.enable_vl
         # Global config grants are session-independent; the sidebar shows
-        # them in gray with no remove button.
+        # them in gray with no remove button. Project secondary dirs are
+        # managed in the project configuration panel, also not removable here.
         snapshot["global_dirs"] = [str(d) for d in self._global_dirs]
+        snapshot["project_dirs"] = [str(d) for d in self._project_dirs]
         snapshot["is_running"] = self.is_running()
         return q, snapshot
 
@@ -1825,6 +1858,9 @@ class Agent:
             "use_bwrap": self._use_bwrap,
             "created_at": time.time(),
         }
+        project_id = self._session_project_id()
+        if project_id:
+            info["project_id"] = project_id
         write_json_atomic(child_dir / "session.json", info)
         child = Agent(
             name=child_name,
@@ -1998,6 +2034,26 @@ class Agent:
             return json.loads(session_json.read_text()).get("project_id")
         except Exception:
             return None
+
+    def _load_project(self) -> None:
+        """Load the session's project name and secondary dirs from projects.json."""
+        self._project_name = None
+        self._project_dirs = []
+        project = get_project(self.session_dir.parent, self._session_project_id())
+        if project is None:
+            return
+        self._project_name = project.get("name")
+        self._project_dirs = project_additional_dirs(project)
+
+    def reload_project(self) -> None:
+        """Re-read the session's project (name + secondary dirs) from disk.
+
+        Called when the session moves to another project or the project's
+        configuration changes; live subagents follow the new grants.
+        """
+        self._load_project()
+        for c in list(self._children):
+            c.set_project_dirs([str(d) for d in self._project_dirs])
 
     async def _run_subagents(self, args: dict) -> dict[str, Any]:
         """Spawn one or more subagents in parallel, gather their results."""

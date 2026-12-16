@@ -32,6 +32,10 @@ to read/edit/write and the user will be asked to approve. Once granted, that
 directory stays accessible for the session. Do not reach outside the working
 directory unless the task actually requires it.
 
+The environment block may also list **secondary directories**: extra
+directories attached to the session's project. They are pre-approved - read
+and write there as freely as in the working directory, no approval needed.
+
 If a permission request is denied, adjust your approach -- do not retry the same
 call unchanged, and do not route around the denial via bash or other tools.
 

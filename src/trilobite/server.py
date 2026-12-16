@@ -55,8 +55,11 @@ from src.trilobite.messages import Image, UserMessage
 from src.trilobite.projects import (
     create_project as projects_create,
     delete_project as projects_delete,
+    get_project,
     load_projects,
-    rename_project as projects_rename,
+    project_additional_dirs,
+    project_for_session,
+    update_project as projects_update,
 )
 from src.trilobite.concurrency import create_limiter
 from src.trilobite.jsonio import write_json_atomic
@@ -167,6 +170,11 @@ class SessionCreate(BaseModel):
 class ProjectCreate(BaseModel):
     name: str
     working_dir: str
+
+class ProjectUpdate(BaseModel):
+    name: str | None = None
+    working_dir: str | None = None
+    additional_dirs: list[str] | None = None
 
 class SessionProjectRequest(BaseModel):
     project_id: str | None = None
@@ -647,12 +655,26 @@ async def create_project(req: ProjectCreate):
     return {"status": "ok", "id": project["id"], "name": project["name"]}
 
 
-@app.post("/api/projects/{project_id}/rename")
-async def rename_project(project_id: str, req: RenameRequest):
-    project = projects_rename(get_sessions_dir(), project_id, req.name)
+@app.put("/api/projects/{project_id}")
+async def update_project(project_id: str, req: ProjectUpdate):
+    """Update a project's name, working directory and secondary directories."""
+    project = projects_update(
+        get_sessions_dir(),
+        project_id,
+        name=req.name,
+        working_dir=req.working_dir,
+        additional_dirs=req.additional_dirs,
+    )
     if project is None:
         raise HTTPException(404, "Project not found")
-    return {"status": "ok", "id": project["id"], "name": project["name"]}
+    # Live agents of member sessions pick up the new secondary-directory
+    # grants immediately (the prompt's env block is fixed at session start).
+    if req.additional_dirs is not None:
+        dirs = [str(d) for d in project_additional_dirs(project)]
+        for agent in list(agents.values()):
+            if agent._session_project_id() == project_id:
+                agent.set_project_dirs(dirs)
+    return {"status": "ok", "project": project}
 
 
 @app.delete("/api/projects/{project_id}")
@@ -661,7 +683,8 @@ async def delete_project(project_id: str):
     if not projects_delete(sessions_dir, project_id):
         raise HTTPException(404, "Project not found")
     # The project is a grouping only: member sessions are kept and become
-    # unassigned (their working_dir is untouched).
+    # unassigned (their working_dir is untouched). Live agents drop the
+    # project's secondary-directory grants.
     if sessions_dir.exists():
         for sd in sessions_dir.iterdir():
             if sd.is_dir() and (sd / "session.json").exists():
@@ -670,6 +693,9 @@ async def delete_project(project_id: str):
                     if info.get("project_id") == project_id:
                         info.pop("project_id", None)
                         (sd / "session.json").write_text(json.dumps(info, indent=2))
+                        agent = agents.get(sd.name)
+                        if agent is not None:
+                            agent.reload_project()
                 except Exception:
                     pass
     return {"status": "ok"}
@@ -678,13 +704,13 @@ async def delete_project(project_id: str):
 @app.put("/api/sessions/{name}/project")
 async def set_session_project(name: str, req: SessionProjectRequest):
     """Assign a session to a project (or unassign with null). This only
-    changes the sidebar grouping; the session's working_dir is untouched."""
+    changes the sidebar grouping and the project's secondary-directory
+    grants; the session's working_dir is untouched."""
     session_dir = get_sessions_dir() / name
     if not session_dir.exists():
         raise HTTPException(404, "Session not found")
     if req.project_id is not None:
-        projects = load_projects(get_sessions_dir())
-        if not any(p.get("id") == req.project_id for p in projects):
+        if get_project(get_sessions_dir(), req.project_id) is None:
             raise HTTPException(404, "Project not found")
     info = json.loads((session_dir / "session.json").read_text())
     if req.project_id is None:
@@ -692,6 +718,9 @@ async def set_session_project(name: str, req: SessionProjectRequest):
     else:
         info["project_id"] = req.project_id
     (session_dir / "session.json").write_text(json.dumps(info, indent=2))
+    agent = agents.get(name)
+    if agent is not None:
+        agent.reload_project()
     return {"status": "ok"}
 
 
@@ -1131,6 +1160,7 @@ async def get_session_info(name: str):
         if not session_dir.exists():
             raise HTTPException(404, "Session not found")
         info = _load_session_info(session_dir)
+        project = project_for_session(get_sessions_dir(), info)
         return {
             "name": name,
             "working_dir": info["working_dir"],
@@ -1139,6 +1169,7 @@ async def get_session_info(name: str):
             "max_context_tokens": int(config.get("max_context_tokens", DEFAULT_MAX_CONTEXT_TOKENS)),
             "additional_dirs": info.get("additional_dirs", []),
             "global_dirs": [str(d) for d in normalize_dirs(config.get("allowed_dirs", []) or [], Path(info["working_dir"]))],
+            "project_dirs": [str(d) for d in project_additional_dirs(project)],
             "model": info["model"],
         }
     return {
@@ -1149,6 +1180,7 @@ async def get_session_info(name: str):
         "max_context_tokens": agent.max_context_tokens,
         "additional_dirs": [str(d) for d in agent._additional_dirs],
         "global_dirs": [str(d) for d in agent._global_dirs],
+        "project_dirs": [str(d) for d in agent._project_dirs],
         "model": agent._model_name,
     }
 

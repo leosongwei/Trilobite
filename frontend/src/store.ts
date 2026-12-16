@@ -44,6 +44,9 @@ interface State {
   // Global fixed allowed dirs from the config (init event): granted to every
   // session, shown in the sidebar in gray with no remove button.
   globalDirs: string[]
+  // Secondary directories of the current session's project (init event):
+  // granted to every member session, managed in the project config panel.
+  projectDirs: string[]
   // Pending approval requests (directory grants), one entry per
   // requesting session. Concurrent requests from the main session and several
   // subagents never overwrite each other; the banner and the sidebar Requests
@@ -81,6 +84,7 @@ const state = reactive<State>({
   fsRefreshTick: 0,
   additionalDirs: [],
   globalDirs: [],
+  projectDirs: [],
   pendingRequests: [],
   isSubagent: false,
   sealed: false,
@@ -241,6 +245,7 @@ function handleSSEEvent(event: SSEEvent) {
       state.maxTokens = event.max_context_tokens
       state.additionalDirs = event.additional_dirs ?? []
       state.globalDirs = event.global_dirs ?? []
+      state.projectDirs = event.project_dirs ?? []
       state.isSubagent = event.is_subagent ?? false
       state.sealed = event.sealed ?? false
       state.subagentType = event.subagent_type ?? null
@@ -978,6 +983,7 @@ export function useStore() {
     state.statusText = null
     state.additionalDirs = []
     state.globalDirs = []
+    state.projectDirs = []
     state.isStreaming = false
     await loadSessions()
     connectStream(actualId)
@@ -993,10 +999,30 @@ export function useStore() {
     await loadSessions()
   }
 
-  async function renameProject(id: string, name: string) {
-    await api.renameProject(id, name)
+  // Refresh the viewed session's directory grants after something that can
+  // change them without a stream reconnect (project config edits, moving the
+  // session into another project).
+  async function refreshCurrentDirs() {
+    if (!state.currentSession) return
+    try {
+      const info = await api.getSessionInfo(state.currentSession)
+      state.additionalDirs = info.additional_dirs ?? []
+      state.globalDirs = info.global_dirs ?? []
+      state.projectDirs = info.project_dirs ?? []
+    } catch {
+      // Session vanished (deleted elsewhere); the next poll clears it.
+    }
+  }
+
+  async function updateProject(
+    id: string,
+    patch: { name?: string; working_dir?: string; additional_dirs?: string[] },
+  ) {
+    const updated = await api.updateProject(id, patch)
     const p = state.projects.find((x) => x.id === id)
-    if (p) p.name = name
+    if (p) Object.assign(p, updated)
+    const cur = state.sessions.find((x) => x.id === state.currentSession)
+    if (cur?.project_id === id) await refreshCurrentDirs()
   }
 
   async function setSessionProject(projectId: string | null) {
@@ -1007,6 +1033,7 @@ export function useStore() {
       if (projectId) s.project_id = projectId
       else delete s.project_id
     }
+    await refreshCurrentDirs()
   }
 
   // Drop everything the chat view holds for the session that was showing: the
@@ -1020,6 +1047,7 @@ export function useStore() {
     state.statusText = null
     state.additionalDirs = []
     state.globalDirs = []
+    state.projectDirs = []
     state.isStreaming = false
     closeTurn()
   }
@@ -1225,7 +1253,7 @@ export function useStore() {
     createSession,
     createProject,
     deleteProject,
-    renameProject,
+    updateProject,
     setSessionProject,
     deleteSession,
     cleanupSessions,

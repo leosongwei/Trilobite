@@ -170,5 +170,14 @@
     "std_name": "wastebasket",
     "std_codepoint": "U+1F5D1",
     "class": "delete"
+  },
+  {
+    "use": "project configuration",
+    "name": "settings",
+    "codepoint": "e8b8",
+    "std": "⚙",
+    "std_name": "gear",
+    "std_codepoint": "U+2699",
+    "class": "settings"
   }
 ]

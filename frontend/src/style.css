@@ -411,7 +411,7 @@ body {
   cursor: pointer;
 }
 .session-item .project-add:hover { background: var(--green-btn-hover); }
-.session-item .project-rename {
+.session-item .project-config {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -427,21 +427,8 @@ body {
   cursor: pointer;
   opacity: 0;
 }
-.session-item:hover .project-rename { opacity: 1; }
-.session-item .project-rename.editing { opacity: 1; }
-.session-item .project-rename:hover { background: var(--bg-widget-hover); }
-.project-rename-input {
-  flex: 1;
-  min-width: 0;
-  background: var(--bg-input);
-  color: var(--text-bright);
-  border: 1px solid var(--border-subtle);
-  border-radius: 3px;
-  padding: 1px 4px;
-  font: inherit;
-  font-size: 12px;
-}
-.project-rename-input:focus { outline: none; border-color: var(--accent-focus); }
+.session-item:hover .project-config { opacity: 1; }
+.session-item .project-config:hover { background: var(--bg-widget-hover); }
 .session-item .project-actions .delete {
   display: inline-flex;
   align-items: center;
@@ -600,6 +587,8 @@ body {
 }
 /* Global fixed grants (config allowed_dirs): gray path, no remove button */
 .dir-item-global .dir-path { color: var(--text-muted); }
+/* Project secondary dirs: also fixed (managed in the project config panel) */
+.dir-item-project .dir-path { color: var(--text-muted); }
 .dir-path {
   color: var(--text);
   overflow: hidden;
