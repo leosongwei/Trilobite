@@ -25,6 +25,8 @@ export interface Project {
   id: string
   name: string
   working_dir: string
+  /** Secondary directories: extra allowed directories granted to member sessions. */
+  additional_dirs: string[]
   created_at?: number
 }
 
@@ -49,7 +51,7 @@ export interface PendingRequest {
 }
 
 export type SSEEvent =
-  | { type: 'init'; history: HistoryMessage[]; is_running: boolean; token_count: number; max_context_tokens: number; additional_dirs: string[]; global_dirs?: string[]; is_subagent?: boolean; kind?: string; sealed?: boolean; subagent_type?: string | null; description?: string; enable_vl?: boolean }
+  | { type: 'init'; history: HistoryMessage[]; is_running: boolean; token_count: number; max_context_tokens: number; additional_dirs: string[]; global_dirs?: string[]; project_dirs?: string[]; is_subagent?: boolean; kind?: string; sealed?: boolean; subagent_type?: string | null; description?: string; enable_vl?: boolean }
   | { type: 'user'; id: string; text: string; user_seq: number; images?: ImageMeta[] }
   | { type: 'user_edit'; message_id: string; text: string; images?: ImageMeta[] | null }
   | { type: 'turn' }
@@ -149,6 +151,8 @@ export interface SessionInfo {
   token_count: number
   max_context_tokens: number
   additional_dirs: string[]
+  global_dirs?: string[]
+  project_dirs?: string[]
 }
 
 export type ToolStatus = 'streaming' | 'running' | 'done'

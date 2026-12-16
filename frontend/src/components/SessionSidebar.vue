@@ -46,26 +46,12 @@
             <span class="status-dot" :class="statusDot(item.dot).cls" :title="statusDot(item.dot).title"></span>
             <span class="tree-arrow ms ms-expand" :class="{ open: isProjectEntered(item.project.id) }"></span>
             <span class="tree-icon ms ms-folder"></span>
-            <input
-              v-if="editingProjectId === item.project.id"
-              v-model="editProjectName"
-              class="project-rename-input"
-              @click.stop
-              @keydown.enter="saveProjectName(item.project.id)"
-              @keydown.esc="cancelProjectEdit"
-            />
-            <span v-else class="project-name">{{ item.project.name }}</span>
+            <span class="project-name">{{ item.project.name }}</span>
           </span>
           <span class="project-actions">
-            <template v-if="editingProjectId === item.project.id">
-              <button class="project-rename editing" type="button" title="Save" @click.stop="saveProjectName(item.project.id)"><span class="ms ms-check"></span></button>
-              <button class="project-rename editing" type="button" title="Cancel" @click.stop="cancelProjectEdit"><span class="ms ms-close"></span></button>
-            </template>
-            <template v-else>
-              <button class="project-rename" type="button" title="Rename project" @click.stop="startEditProject(item.project)"><span class="ms ms-edit-square"></span></button>
-              <button class="project-add" type="button" title="New session in project" @click.stop="handleCreateInProject(item.project)"><span class="ms ms-add"></span></button>
-              <button class="delete" type="button" title="Delete project" @click.stop="handleDeleteProject(item.project)"><span class="ms ms-close"></span></button>
-            </template>
+            <button class="project-config" type="button" title="Project configuration" @click.stop="openProjectConfig(item.project)"><span class="ms ms-settings"></span></button>
+            <button class="project-add" type="button" title="New session in project" @click.stop="handleCreateInProject(item.project)"><span class="ms ms-add"></span></button>
+            <button class="delete" type="button" title="Delete project" @click.stop="handleDeleteProject(item.project)"><span class="ms ms-close"></span></button>
           </span>
         </div>
         <div
@@ -181,12 +167,12 @@
           <div v-if="treeDirs.length === 0" class="requests-empty">
             No allowed directories
           </div>
-          <div v-for="entry in treeDirs" :key="entry.path" class="dir-item" :class="{ 'dir-item-global': entry.global }">
+          <div v-for="entry in treeDirs" :key="entry.path" class="dir-item" :class="{ 'dir-item-global': entry.global, 'dir-item-project': entry.project }">
             <span class="dir-path" :title="entry.path">
               <span v-if="entry.source" class="dir-source">{{ entry.source }}</span>
               {{ entry.path }}
             </span>
-            <span v-if="!entry.global" class="delete" @click="handleRemoveTreeDir(entry)"><span class="ms ms-close"></span></span>
+            <span v-if="!entry.global && !entry.project" class="delete" @click="handleRemoveTreeDir(entry)"><span class="ms ms-close"></span></span>
           </div>
           <div class="dir-add">
             <input v-model="newDir" type="text" placeholder="/path/to/dir" @keydown.enter="handleAddDir" />
@@ -262,6 +248,7 @@
       </div>
     </div>
     <SessionCleanDialog :open="cleanOpen" @close="cleanOpen = false" />
+    <ProjectConfigDialog :open="projectConfigOpen" :project="projectConfigTarget" @close="closeProjectConfig" />
   </aside>
 </template>
 
@@ -277,6 +264,7 @@ import { useTheme } from '../theme'
 import FileTree from './FileTree.vue'
 import type { FsRoot } from './FileTree.vue'
 import SessionCleanDialog from './SessionCleanDialog.vue'
+import ProjectConfigDialog from './ProjectConfigDialog.vue'
 
 const emit = defineEmits<{
   select: []
@@ -288,16 +276,16 @@ const emit = defineEmits<{
 // highlighting always compares the working tree against it.
 const props = defineProps<{ base: string; requestsTick?: number; sidebarWidth: number }>()
 
-const { state, selectSession, createSession, deleteSession, addDir, renameSession, approveRequest, rejectRequest, createProject, deleteProject, renameProject, setSessionProject, selectModel, setUseBwrap, exportSessionHtml } = useStore()
+const { state, selectSession, createSession, deleteSession, addDir, renameSession, approveRequest, rejectRequest, createProject, deleteProject, setSessionProject, selectModel, setUseBwrap, exportSessionHtml } = useStore()
 const { theme, toggleTheme } = useTheme()
 const workingDir = ref('')
 const newDir = ref('')
 const version = ref('')
 const editingName = ref(false)
 const editName = ref('')
-// Inline project rename in the project row (pencil button).
-const editingProjectId = ref<string | null>(null)
-const editProjectName = ref('')
+// Project configuration panel (gear button in the project row).
+const projectConfigOpen = ref(false)
+const projectConfigTarget = ref<Project | null>(null)
 const sessionsHeight = ref(300)
 const treeRef = ref<InstanceType<typeof FileTree> | null>(null)
 const requestsDetails = ref<HTMLDetailsElement | null>(null)
@@ -763,24 +751,14 @@ async function resetDefaults() {
   }
 }
 
-function startEditProject(p: Project) {
-  editingProjectId.value = p.id
-  editProjectName.value = p.name
+function openProjectConfig(p: Project) {
+  projectConfigTarget.value = p
+  projectConfigOpen.value = true
 }
 
-async function saveProjectName(id: string) {
-  const newName = editProjectName.value.trim()
-  editingProjectId.value = null
-  if (!newName || newName === state.projects.find((p) => p.id === id)?.name) return
-  try {
-    await renameProject(id, newName)
-  } catch (e) {
-    alert(e instanceof Error ? e.message : String(e))
-  }
-}
-
-function cancelProjectEdit() {
-  editingProjectId.value = null
+function closeProjectConfig() {
+  projectConfigOpen.value = false
+  projectConfigTarget.value = null
 }
 
 async function handleDelete(id: string) {
@@ -810,6 +788,8 @@ interface DirEntry {
   source: string | null
   /** Grant comes from the config's global allowed_dirs (not removable). */
   global?: boolean
+  /** Grant comes from the session's project secondary dirs (not removable). */
+  project?: boolean
 }
 
 // Trailing slashes are stripped so `/foo/` and `/foo` (legacy data written
@@ -841,18 +821,27 @@ const treeDirs = computed<DirEntry[]>(() => {
       entries.push(entry)
     }
   }
+  // Project secondary dirs: granted to every member session, managed in the
+  // project configuration panel (not removable per session).
+  for (const p of state.projectDirs) {
+    const key = dirKey(p)
+    if (!byPath.has(key)) {
+      const entry: DirEntry = { sessionId: '', path: key, source: 'project', project: true }
+      byPath.set(key, entry)
+      entries.push(entry)
+    }
+  }
   for (const s of tree) {
     for (const p of s.additional_dirs ?? []) {
       const key = dirKey(p)
       const existing = byPath.get(key)
       if (existing) {
+        // Fixed grants (config / project) cannot be dropped by removing a
+        // session-level copy, so the entry stays non-removable.
+        if (existing.global || existing.project) continue
         // Same directory granted to several sessions: prefer the entry owned
         // by the viewed session (no badge); otherwise merge the owner label.
-        if (existing.global) {
-          existing.global = false
-          existing.sessionId = s.id
-          existing.source = s.id === cur ? null : sessionLabel(s)
-        } else if (s.id === cur) {
+        if (s.id === cur) {
           existing.sessionId = s.id
           existing.source = null
         } else if (existing.sessionId !== cur && existing.source) {

@@ -68,7 +68,16 @@ allowed_dirs: []
 | 移除 | UI 可删除 | 不可移除（改配置后重启） |
 | 权限提示 | 未授权路径触发 | 命中即直接放行，不触发 |
 
-有效授权集 = `working_dir` + `allowed_dirs` + `additional_dirs`（去重），文件工具边界检查、bash 沙箱可写挂载、文件管理器根目录均使用同一集合；子 agent 继承父 session 的 `additional_dirs`，其自身从 config 计算同样的全局集合，无需额外传播。侧边栏 Allowed directories 顶部以灰色文字展示全局目录（无删除按钮）；若某个 session 对同一路径另有按会话授权，该条目按会话条目展示（删除只移除按会话授权，全局授权仍然生效）。
+有效授权集 = `working_dir` + `allowed_dirs` + project 副目录 + `additional_dirs`（去重），文件工具边界检查、bash 沙箱可写挂载、文件管理器根目录均使用同一集合；子 agent 继承父 session 的 `additional_dirs`，其自身从 config 计算同样的全局集合，无需额外传播。侧边栏 Allowed directories 顶部以灰色文字展示全局目录（无删除按钮）；若某个 session 对同一路径另有按会话授权，该条目按会话条目展示（删除只移除按会话授权，全局授权仍然生效）。
+
+### 项目副目录（project `additional_dirs`）
+
+每个 project 可以带一组**副目录**（secondary directories），对该 project 的所有成员 session（含其 subagent）生效，等价于自动授予这些 session 的 `additional_dirs`：
+
+* 持久化在 `projects.json` 的 project 条目 `additional_dirs` 字段（规范化绝对路径，相对路径基于 project 的 `working_dir` 解析）。
+* Agent 启动时读入 `_project_dirs` 并计入 `all_additional_dirs`；配置面板修改副目录或 session 归属变化时实时同步到运行中的 agent。
+* 副目录列在 system 消息的 `<env>` 块中（`Project: <name>` + `Secondary directories (pre-approved extra directories):` 列表），`SYSTEM_PROMPT` 的 Permissions 段说明它们是 project 附带的预授权副目录，可像工作目录一样自由读写。提示词在 session 启动时固化，compaction 时重建。
+* sidebar Allowed directories 以灰色 `project` 标签展示，不可在 session 级移除，只能在 project 配置面板增删。详见 [projects.md](./projects.md)。
 
 ### Session scratch（`/tmp`）
 

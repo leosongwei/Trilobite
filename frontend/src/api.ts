@@ -136,16 +136,21 @@ export async function deleteProject(id: string): Promise<void> {
   await authFetch(`/api/projects/${encode(id)}`, { method: 'DELETE' })
 }
 
-export async function renameProject(id: string, name: string): Promise<void> {
-  const res = await authFetch(`/api/projects/${encode(id)}/rename`, {
-    method: 'POST',
+export async function updateProject(
+  id: string,
+  patch: { name?: string; working_dir?: string; additional_dirs?: string[] },
+): Promise<Project> {
+  const res = await authFetch(`/api/projects/${encode(id)}`, {
+    method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify(patch),
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
-    throw new Error(err.detail || 'Failed to rename project')
+    throw new Error(err.detail || 'Failed to update project')
   }
+  const data = await res.json()
+  return data.project
 }
 
 export async function setSessionProject(id: string, projectId: string | null): Promise<void> {

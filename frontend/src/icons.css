@@ -64,3 +64,4 @@
 .ms-call-split::before { content: "\e0b6"; }
 .ms-save::before { content: "\e161"; }
 .ms-delete::before { content: "\e872"; }
+.ms-settings::before { content: "\e8b8"; }
