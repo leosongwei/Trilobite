@@ -1,16 +1,39 @@
-import { marked } from 'marked'
+import { marked, type Renderer } from 'marked'
 
-const renderer = new marked.Renderer()
+/** Rewrites a markdown image target; `null` keeps the one that was written. */
+export type ImageSrcResolver = (src: string) => string | null
 
-// Override code block rendering to include language class
-renderer.code = function ({ text, lang }: { text: string; lang?: string }) {
-  const langClass = lang ? ` class="language-${lang}"` : ''
-  return `<pre><code${langClass}>${escapeHtml(text)}</code></pre>\n`
+export interface MarkdownOptions {
+  /**
+   * Resolves image targets that mean nothing to the browser (`/tmp/chart.png`
+   * in a reply, `/tmp/<hash>.png` in a WI description) to a URL the page can
+   * load. Without it, targets are rendered as written.
+   */
+  imageSrc?: ImageSrcResolver
 }
 
-// Override inline code
-renderer.codespan = function ({ text }: { text: string }) {
-  return `<code>${escapeHtml(text)}</code>`
+// Code and inline code get a language class / escaping; an optional resolver
+// rewrites image targets.
+function buildRenderer(imageSrc?: ImageSrcResolver): Renderer<string, string> {
+  const renderer = new marked.Renderer<string, string>()
+
+  renderer.code = ({ text, lang }) => {
+    const langClass = lang ? ` class="language-${lang}"` : ''
+    return `<pre><code${langClass}>${escapeHtml(text)}</code></pre>\n`
+  }
+
+  renderer.codespan = ({ text }) => `<code>${escapeHtml(text)}</code>`
+
+  if (imageSrc) {
+    const fallback = renderer.image
+    renderer.image = (token) => {
+      const src = imageSrc(token.href)
+      if (src === null) return fallback.call(renderer, token)
+      const title = token.title ? ` title="${escapeHtml(token.title)}"` : ''
+      return `<img src="${escapeHtml(src)}" alt="${escapeHtml(token.text || '')}"${title}>`
+    }
+  }
+  return renderer
 }
 
 function escapeHtml(text: string): string {
@@ -22,7 +45,7 @@ function escapeHtml(text: string): string {
 }
 
 marked.setOptions({
-  renderer,
+  renderer: buildRenderer(),
   breaks: true,
   gfm: true,
 })
@@ -69,10 +92,13 @@ function restoreLatex(html: string): string {
   return html
 }
 
-export function renderMarkdown(text: string): string {
+export function renderMarkdown(text: string, options: MarkdownOptions = {}): string {
   if (!text) return ''
   const protected_ = protectLatex(text)
-  let html = marked.parse(protected_) as string
+  // A per-call renderer only when a resolver is given: the shared one in
+  // marked's options stays in place for every other call.
+  const renderer = options.imageSrc ? buildRenderer(options.imageSrc) : undefined
+  let html = marked.parse(protected_, renderer ? { renderer } : null) as string
   html = restoreLatex(html)
   return html
 }

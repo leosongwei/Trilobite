@@ -66,7 +66,7 @@ Vue 3 + TypeScript，构建后输出到 `src/trilobite/static/`，由 FastAPI �
 
 ## VLM 图片输入
 
-`config.yaml` 设 `enable_vl: true` 开启。开启后前端出现图片按钮（多选 + 粘贴 + 缩略图 + lightbox）；用户消息图片以元数据存于 `session_dir/images/`、作为 OpenAI 兼容 `image_url` content part 发送。`read` 工具读到图片时返回 `<image/>` marker 并把图片挂到触发该调用的 user 消息上，下轮 LLM 可见。关闭后新图片不保存、旧图片不进 LLM 请求但保留在持久化历史。仅主 session 显示按钮、运行中禁用。详见 `doc/product/vlm.md`。
+`config.yaml` 设 `enable_vl: true` 开启。开启后前端出现图片按钮（多选 + 粘贴 + 缩略图 + lightbox）；用户消息图片以元数据存于 `session_dir/images/`、作为 OpenAI 兼容 `image_url` content part 发送。`read` 工具读到图片时返回 `<image/>` marker 并把图片挂到触发该调用的 user 消息上，下轮 LLM 可见。关闭后新图片不保存、旧图片不进 LLM 请求但保留在持久化历史。仅主 session 显示按钮、运行中禁用。回复正文里写标准 markdown 图片（`![caption](/tmp/x.png)`）就能把会话 `/tmp` 下的图展示给用户：前端把 `/tmp/...` 目标改写成 `GET /api/sessions/{name}/tmp/{path}`（只 serve 该会话自己 `/tmp` 下的栅格图；`/api/*` 一律 `no-store`，覆盖同名文件不会显示旧图），系统提示词的 `IMAGE_REPLY_PROMPT` 告知模型可以这么写。详见 `doc/product/vlm.md`。
 
 ## 文件访问权限
 
