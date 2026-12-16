@@ -192,12 +192,26 @@
             </div>
           </template>
           <template v-else>
+            <!-- Read-only: the description is text, with each attached
+                 image's snippet shown as the picture it points at. The editor
+                 keeps the snippet itself as text. -->
             <div
               class="description editable"
               title="Double-click to edit"
               @dblclick="startEdit"
             >
-              {{ detail.description || '' }}
+              <template v-for="(seg, idx) in descriptionSegments" :key="idx">
+                <img
+                  v-if="seg.kind === 'image'"
+                  class="description-img"
+                  :src="wbsFileUrl(seg.filename)"
+                  :alt="seg.caption"
+                  :title="seg.caption || seg.filename"
+                  @click.stop="viewLightbox = wbsFileUrl(seg.filename)"
+                  @dblclick.stop
+                />
+                <template v-else>{{ seg.text }}</template>
+              </template>
               <span v-if="!detail.description" class="block-hint">(no description)</span>
             </div>
             <div v-if="detailImages.length" class="description-images">
@@ -392,6 +406,7 @@ import WbsDepEditor from './WbsDepEditor.vue'
 import WbsDescriptionEditor from './WbsDescriptionEditor.vue'
 import WbsLightbox from './WbsLightbox.vue'
 import type { ChildRow } from './childRows'
+import { splitImageSnippets } from './descriptionImages'
 
 const props = defineProps<{ wi: WbsItem | null }>()
 
@@ -446,6 +461,13 @@ const form = reactive({ name: '', description: '', images: [] as WbsImage[], rol
 const nameInput = ref<HTMLInputElement | null>(null)
 /** Attached images (from the item, not parsed out of the description). */
 const detailImages = computed(() => detail.value?.images ?? [])
+/** The description as text with its attached images' pictures in place. */
+const descriptionSegments = computed(() =>
+  splitImageSnippets(
+    detail.value?.description ?? '',
+    detailImages.value.map((img) => img.filename),
+  ),
+)
 const viewLightbox = ref<string | null>(null)
 
 function loadWidth(): number {
@@ -1067,6 +1089,12 @@ const lineageNodes = computed<WbsItem[]>(() => {
   color: var(--text);
   white-space: pre-wrap;
   line-height: 1.6;
+}
+.description-img {
+  max-width: 100%;
+  border-radius: 4px;
+  vertical-align: middle;
+  cursor: zoom-in;
 }
 .description-images {
   display: flex;

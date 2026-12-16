@@ -37,6 +37,7 @@ from src.trilobite.messages import (
 )
 from src.trilobite.prompts import (
     IMAGE_READ_PROMPT,
+    IMAGE_REPLY_PROMPT,
     IMAGE_SCRATCH_PROMPT,
     SYSTEM_PROMPT,
     WBS_TOOLS_PROMPT,
@@ -833,11 +834,12 @@ class Agent:
         """Assemble the full system prompt from the role base plus the image
         blocks and skills listing. The VLM block depends on the session's
         current model (``enable_vl``), so model switches rebuild it; the
-        ``/tmp/images`` block applies in both modes."""
+        ``/tmp/images`` and reply-markdown blocks apply in both modes."""
         prompt = self._system_base
         if self.enable_vl:
             prompt += "\n\n" + IMAGE_READ_PROMPT
         prompt += "\n\n" + IMAGE_SCRATCH_PROMPT
+        prompt += "\n\n" + IMAGE_REPLY_PROMPT
         if self._skills_listing:
             prompt += "\n\n" + self._skills_listing
         return prompt

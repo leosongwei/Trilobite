@@ -1084,7 +1084,7 @@ export function useStore() {
     if (!id) return
     const s = state.sessions.find((x) => x.id === id)
     const name = s?.name || state.subagentDescription || id
-    const { html, images } = buildExportHtml(state.chatItems, {
+    const { html, images, tmpImages } = buildExportHtml(state.chatItems, {
       name,
       session: id,
       workingDir: s?.working_dir ?? '',
@@ -1102,6 +1102,16 @@ export function useStore() {
       if (!res.ok) continue
       entries.push({
         name: `${folder}/source/images/${filename}`,
+        data: new Uint8Array(await res.arrayBuffer()),
+      })
+    }
+    // Pictures a reply showed from the session's /tmp: fetched from the same
+    // endpoint that served them in the chat view.
+    for (const img of tmpImages) {
+      const res = await api.getTmpImage(id, img.path)
+      if (!res.ok) continue
+      entries.push({
+        name: `${folder}/source/images/${img.name}`,
         data: new Uint8Array(await res.arrayBuffer()),
       })
     }
