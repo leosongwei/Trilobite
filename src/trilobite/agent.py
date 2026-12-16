@@ -50,6 +50,7 @@ from src.trilobite.permission import (
     WbsAgentPermission,
     PrimaryPermission,
 )
+from src.trilobite.sandbox import session_tmp_dir
 from src.trilobite.skills import discover_skills, format_skill_listing
 from src.trilobite.timer import (
     SLEEP_ABORTED,
@@ -1979,7 +1980,7 @@ class Agent:
             owner_wi=self._wbs_owner_wi,
             current_wi=self._wbs_current_wi,
             on_wi_closed=getattr(self._wbs_service, "on_wi_closed", None),
-            tmp_dir=self.session_dir / "tmp",
+            tmp_dir=session_tmp_dir(self.session_dir),
         )
         return dispatch_json(context, args)
 

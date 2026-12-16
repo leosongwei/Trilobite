@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image as PILImage
 
 from src.trilobite.messages import Image
+from src.trilobite.sandbox import session_tmp_dir
 
 # Raster formats the completions API accepts as image_url content parts.
 _API_IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -156,20 +157,15 @@ def transcode_image(data: bytes, mime_type: str) -> tuple[bytes, str] | None:
 
 
 def stage_scratch_copy(session_dir: Path, filename: str, data: bytes) -> None:
-    """Mirror a stored image into the session scratch (``tmp/images/``).
+    """Mirror a stored image where the session sees ``/tmp/images/<filename>``.
 
-    Idempotent: an already staged file of the same size is left alone. A
-    scratch directory that cannot be written is not fatal -- the archived copy
-    under ``images/`` is what history references.
+    Idempotent: an already staged file of the same size is left alone.
     """
-    target = session_dir / "tmp" / "images" / filename
-    try:
-        if target.is_file() and target.stat().st_size == len(data):
-            return
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-    except OSError:
+    target = session_tmp_dir(session_dir) / "images" / filename
+    if target.is_file() and target.stat().st_size == len(data):
         return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
 
 
 def save_image(
@@ -191,11 +187,10 @@ def save_image(
     ``<hash>.orig<ext>`` purely as a disk backup -- it is never referenced by
     history and never served.
 
-    A copy of the stored bytes is also staged into the session scratch
-    (``session_dir/tmp/images/<hash>.ext`` -- ``/tmp/images/<hash>.ext`` inside
-    the sandbox), so the model can reopen the image in later turns by reading
-    that path. Copies, not hard links: ``/tmp`` is writable from bash and must
-    not be able to damage the archived original.
+    A copy of the stored bytes is also staged where the session sees
+    ``/tmp/images/<hash>.ext``, so the model can reopen the image in later
+    turns by reading that path. Copies, not hard links: ``/tmp`` is writable
+    from bash and must not be able to damage the archived original.
     """
     normalized = normalize_image(data, mime_type)
     if normalized is None:

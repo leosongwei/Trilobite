@@ -327,7 +327,7 @@ class ToolContext:
     owner_wi: int | None = None
     current_wi: int | None = None
     on_wi_closed: Callable[[int], None] | None = None
-    #: Host path of the calling session's scratch dir (the session's ``/tmp``).
+    #: Host path of the calling session's ``/tmp`` (``sandbox.session_tmp_dir``).
     tmp_dir: Path | None = None
 
 
@@ -733,7 +733,7 @@ def _project_default(ctx: ToolContext, args: dict[str, Any], parent: int | None)
 # ----------------------------------------------------------------------
 # images attached from the session scratch
 # ----------------------------------------------------------------------
-#: The session scratch as the model sees it (bwrap binds ``tmp/`` there).
+#: Where the model's ``/tmp`` starts (see ``sandbox.session_tmp_dir``).
 SCRATCH_ROOT = "/tmp"
 
 
@@ -748,37 +748,29 @@ def _next_image_number(files: list[dict]) -> int:
 
 
 def _read_scratch_image(ctx: ToolContext, ref: Any) -> tuple[bytes, str, str]:
-    """Read one image out of the session scratch (``/tmp/...``).
+    """Read one image from ``/tmp/...`` (the session's scratch).
 
-    Only the scratch is readable from here: this tool has no permission prompt
-    of its own, so any other path is refused instead of silently granting
-    access to files the session has not been approved for.
+    Only ``/tmp`` is readable here: this tool has no permission prompt of its
+    own, so another path must not slip through.
     """
     if ctx.tmp_dir is None:
         raise WbsError("Error: images can only be attached from a server session.")
     text = str(ref or "").strip()
-    if text == SCRATCH_ROOT or text.startswith(SCRATCH_ROOT + "/"):
-        path = ctx.tmp_dir / text[len(SCRATCH_ROOT):].lstrip("/")
-    else:
+    if not text.startswith(SCRATCH_ROOT + "/"):
         raise WbsError(
-            f'Error: image "{text}" is not in the session scratch. '
-            'Pass a path under /tmp/, e.g. "/tmp/images/<file>.png".'
+            f'Error: image "{text}" must be a /tmp path, e.g. "/tmp/images/<file>.png".'
         )
     root = ctx.tmp_dir.resolve()
-    resolved = path.resolve()
-    if root not in resolved.parents:
-        raise WbsError(f'Error: image "{text}" is outside the session scratch.')
-    if not resolved.is_file():
-        raise WbsError(f'Error: image "{text}" does not exist in the session scratch.')
-    data = resolved.read_bytes()
+    path = (root / text[len(SCRATCH_ROOT):].lstrip("/")).resolve()
+    if root not in path.parents or not path.is_file():
+        raise WbsError(f'Error: "{text}" is not a file in /tmp.')
+    data = path.read_bytes()
     if len(data) > MAX_IMAGE_BYTES:
-        raise WbsError(
-            f'Error: image "{text}" is larger than {MAX_IMAGE_BYTES // (1024 * 1024)}MB.'
-        )
-    mime = ext_to_mime(resolved.suffix)
+        raise WbsError(f'Error: "{text}" is larger than {MAX_IMAGE_BYTES // (1024 * 1024)}MB.')
+    mime = ext_to_mime(path.suffix)
     if not mime.startswith("image/"):
         raise WbsError(f'Error: "{text}" is not an image file.')
-    return data, mime, resolved.name
+    return data, mime, path.name
 
 
 def _attach_images(

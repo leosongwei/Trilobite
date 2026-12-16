@@ -27,9 +27,9 @@ models:
 
 该选项作用于两个图片入口：用户上传（`/message`、`/revert` 的图片附件）和 `read` 工具读到的图片。
 
-## 图片存档：session scratch 的 `/tmp/images`
+## 图片存档：`/tmp/images`
 
-每张落盘的图片在 session scratch 里再放一份副本（`sessions/<id>/tmp/images/<hash>.<ext>`，与 `images/` 下同名同字节），沙箱开启时模型视角就是 **`/tmp/images/<hash>.<ext>`**，之后的轮次里可以用 `read` 把之前看到过的图再读回来（`read` 走同一条 `save_image` 路径，幂等）。规则：
+每张落盘的图片在会话能看见的 `/tmp` 下再放一份副本，文件名与 `images/` 下完全一致（`<hash>.<ext>`，同字节），之后的轮次里可以用 `read` 把之前看到过的图再读回来（`read` 走同一条 `save_image` 路径，幂等）。落在哪由沙箱开关决定（`sandbox.session_tmp_dir`）：开启 bwrap 时是 session 自己的 `tmp/images/`（bwrap 把 `tmp/` 绑到 `/tmp`），关闭时就是**宿主真实的 `/tmp/images/`**——两种情况下模型看到的都是 `/tmp/images/<hash>.<ext>`。规则：
 
 - 用**复制**而不是硬链接：`/tmp` 对 bash 可写，模型动过或删掉 `/tmp/images/x.png` 不能连带损坏 `images/` 里的历史原件。低画质的 `.orig<ext>` 备份不 stage。
 - 写入时机在 `save_image()` 里，幂等（已存在同尺寸文件就跳过），所以用户上传（`/message`、`/revert`、subagent 转贴）与 `read` 工具读到的图片两个入口自动覆盖。
@@ -44,7 +44,7 @@ models:
 - 只有图片、没有文字的消息不生成空文本 part：`enable_vl: true` 时该条消息就是它的（标记 + `image_url`）对，`enable_vl: false` 时只有标记行。
 - 系统提示词在**两种模式**下都注入 `/tmp/images` 说明段（图片存档区：可以 `read` 回来，不要往里写文件或删文件）；`IMAGE_READ_PROMPT` 与 `read` 工具的图片说明仍只跟随 `enable_vl`。
 - 上下文压缩的 handoff 提示要求：对话里提到过的图片保留其 `/tmp/images/...` 路径（不转录标记、不复制图片内容）。
-- 未开启 bwrap 的 session 没有这层绑定（`/tmp` 是宿主共享 `/tmp`），`/tmp/images/...` 不存在——这是接受的行为。`/tmp` 是 scratch，模型或 `session clean` 删掉 session 目录时一并消失。
+- 沙箱关闭时这些副本落在宿主共享的 `/tmp/images/`：文件名仍是内容哈希，不同 session 的相同图片天然复用，且 `session clean` 不会清理它（随宿主 `/tmp` 一起被系统回收）。沙箱开启时它是 session 私有的，随 session 目录一起删除。
 - WI 描述里挂的图片走另一条路径（`wi_files/` + 调度时铺进 `/tmp/<hash>.<ext>`），见 `doc/product/wbs.md`。
 
 ## 前端行为
