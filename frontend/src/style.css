@@ -307,8 +307,19 @@ body {
   flex-shrink: 0;
   background: transparent;
   transition: background 0.1s;
+  /* Drag is pointer-driven: without this a finger drag scrolls the list
+     instead of firing pointermove and the divider never moves. */
+  touch-action: none;
 }
-.sidebar-resizer:hover { background: var(--accent); }
+/* Highlight only where hovering is a thing — on touch it would stick after
+   the finger lifts. */
+@media (hover: hover) {
+  .sidebar-resizer:hover { background: var(--accent); }
+}
+/* A 5 px strip is too thin to grab with a finger. */
+@media (pointer: coarse) {
+  .sidebar-resizer { height: 14px; }
+}
 .sidebar-bottom {
   flex: 1;
   min-height: 0;

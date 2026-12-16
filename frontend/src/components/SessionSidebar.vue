@@ -114,7 +114,7 @@
         </template>
       </template>
     </div>
-    <div class="sidebar-resizer" title="Drag to resize" @mousedown="startResize"></div>
+    <div class="sidebar-resizer" title="Drag to resize" @pointerdown="startResize"></div>
     <div class="sidebar-bottom">
       <div v-if="state.currentSession" class="session-info">
         <div class="info-row">
@@ -473,24 +473,29 @@ function basename(p: string): string {
   return parts[parts.length - 1] || p
 }
 
-// Drag the divider between the session list and the bottom panel.
-function startResize(e: MouseEvent) {
+// Drag the divider between the session list and the bottom panel. Pointer
+// events so mouse, touch and pen all drag it; the divider's CSS
+// `touch-action: none` keeps a finger drag from scrolling the list instead.
+function startResize(e: PointerEvent) {
+  if (e.button !== 0) return
   e.preventDefault()
   const startY = e.clientY
   const startH = sessionsHeight.value
-  const onMove = (ev: MouseEvent) => {
+  const onMove = (ev: PointerEvent) => {
     sessionsHeight.value = Math.min(600, Math.max(100, startH + (ev.clientY - startY)))
   }
   const onUp = () => {
-    window.removeEventListener('mousemove', onMove)
-    window.removeEventListener('mouseup', onUp)
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
   }
   document.body.style.cursor = 'row-resize'
   document.body.style.userSelect = 'none'
-  window.addEventListener('mousemove', onMove)
-  window.addEventListener('mouseup', onUp)
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
 }
 
 // Refresh the tree after the file manager saves a file.
