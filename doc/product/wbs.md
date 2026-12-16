@@ -44,7 +44,7 @@
 
 run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `attention='stalled'` 等人处理。用户点"停止"会把该 WI 标 `interrupted` 并把 lane 置 `stopped`，不会被自动催活。
 
-派发时把该 WI 关联的图片（`wi_files` 表里的文件）从 `wi_files/` 拷进 lane 会话的 `tmp/`（即会话里的 `/tmp`），新会话与已存在会话注入下一个 WI 都做；`<WI_scheduler>` 任务消息多一段 `images` 列出这些文件的绝对路径，提示模型自己用 `read` 打开查看。登记了但文件已不存在的直接跳过，不影响派发；评审迭代拷贝子树时图片记录一并复制。
+派发时把该 WI 关联的图片（`wi_files` 表里的文件）从 `wi_files/` 拷进会话看得见的 `/tmp`（`sandbox.session_tmp_dir`：开沙箱是会话自己的 `tmp/`，关沙箱是宿主 `/tmp`），新会话与已存在会话注入下一个 WI 都做；`<WI_scheduler>` 任务消息多一段 `images` 列出 **`/tmp/<哈希>.<ext>`**（与描述里的 markdown 片段同一条路径，且隐式授权、不走权限审批），提示模型自己用 `read` 打开查看。登记了但文件已不存在的直接跳过，不影响派发；评审迭代拷贝子树时图片记录一并复制。
 
 ## 唯一工具：`wbs`
 
