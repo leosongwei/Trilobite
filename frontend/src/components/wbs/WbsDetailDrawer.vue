@@ -1090,8 +1090,12 @@ const lineageNodes = computed<WbsItem[]>(() => {
   white-space: pre-wrap;
   line-height: 1.6;
 }
+/* Capped to half the description box's width and half its height (aspect ratio
+   kept), so a two-screen-tall screenshot becomes half a box tall instead of
+   swallowing the drawer; click to enlarge. */
 .description-img {
-  max-width: 100%;
+  max-width: 50%;
+  max-height: 50vh;
   border-radius: 4px;
   vertical-align: middle;
   cursor: zoom-in;

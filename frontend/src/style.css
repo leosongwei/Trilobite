@@ -1250,7 +1250,15 @@ button[title="Stop"]:not(:disabled):hover { background: var(--danger-hover); }
   text-decoration: none;
 }
 .markdown-body a:hover { text-decoration: underline; }
-.markdown-body img { max-width: 100%; border-radius: 6px; }
+/* A picture in a reply is capped to half the chat box's width and half its
+   height, aspect ratio kept -- a two-screen-tall screenshot ends up half a box
+   tall instead of swallowing the conversation. Clicking it opens it large. */
+.markdown-body img {
+  max-width: 50%;
+  max-height: 50vh;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
 .markdown-body hr {
   border: none;
   border-top: 1px solid var(--border-subtle);
