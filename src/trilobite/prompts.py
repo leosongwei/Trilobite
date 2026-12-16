@@ -204,6 +204,19 @@ it with `bash`). `/tmp/images/` is the image archive -- do not write or delete
 files there.
 """
 
+#: Injected in both modes: the chat window renders markdown images, so a reply
+#: can show the user a picture that lives in the session's scratch dir.
+IMAGE_REPLY_PROMPT = """# Showing pictures in your reply
+
+The chat window renders your reply as markdown, images included: write
+`![caption](/tmp/<file>.png)` in your text and the user sees the picture -- a
+screenshot you took, a chart you generated, an illustration you produced. Only
+paths under `/tmp` (this session's scratch dir) are served, and only PNG /
+JPEG / GIF / WebP; the file has to still be there while the user reads the
+reply. Reach for it when a picture says something words cannot; do not point
+markdown at files in the working directory (the file manager opens those).
+"""
+
 
 # ---------------------------------------------------------------------------
 # WBS (work-item) prompts

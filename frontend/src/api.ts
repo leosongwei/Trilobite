@@ -338,6 +338,32 @@ export function getImage(id: string, filename: string): Promise<Response> {
   return authFetch(`/api/sessions/${encode(id)}/images/${encodeURIComponent(filename)}`)
 }
 
+/**
+ * URL of a file in the session's scratch directory -- the `/tmp` the model
+ * writes to and refers to by that path. `relPath` is relative to that dir.
+ */
+export function sessionTmpUrl(id: string, relPath: string): string {
+  const path = relPath.split('/').map(encodeURIComponent).join('/')
+  return `/api/sessions/${encode(id)}/tmp/${path}`
+}
+
+/** Raw bytes of a scratch-dir file (the HTML export copies them too). */
+export function getTmpImage(id: string, relPath: string): Promise<Response> {
+  return authFetch(sessionTmpUrl(id, relPath))
+}
+
+/**
+ * Resolve a markdown image target the model wrote in a reply. The `/tmp/...`
+ * path it knows is only meaningful inside the session, so it is rewritten to
+ * the endpoint serving that scratch dir; anything else is left as written.
+ */
+export function sessionTmpImageSrc(session: string | null, src: string): string | null {
+  const path = src.trim()
+  if (!session || !path.startsWith('/tmp/')) return null
+  const rel = path.slice('/tmp/'.length)
+  return rel ? sessionTmpUrl(session, rel) : null
+}
+
 export async function* subscribeStream(
   id: string,
   signal: AbortSignal,

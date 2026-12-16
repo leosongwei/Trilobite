@@ -47,6 +47,17 @@ models:
 - 沙箱关闭时这些副本落在宿主共享的 `/tmp/images/`：文件名仍是内容哈希，不同 session 的相同图片天然复用，且 `session clean` 不会清理它（随宿主 `/tmp` 一起被系统回收）。沙箱开启时它是 session 私有的，随 session 目录一起删除。
 - WI 描述里挂的图片走另一条路径（`wi_files/` + 调度时铺进 `/tmp/<hash>.<ext>`），见 `doc/product/wbs.md`。
 
+## 回复里展示图片
+
+模型在回复正文里写标准 markdown 图片，就能把会话 `/tmp` 下的图片展示给用户：`![caption](/tmp/chart.png)`（自己截的图、生成的图表，也包括 `/tmp/images/<hash>.<ext>` 这些已存档的图）。
+
+- 解析在前端渲染层：`renderMarkdown(text, {imageSrc})`（`utils/markdown.ts`）在渲染 `<img>` 时把目标交给解析器，`TurnBlock.vue` 传的解析器由 `api.ts` 的 `sessionTmpImageSrc` 提供——只改写 `/tmp/...`（指向 `GET /api/sessions/{name}/tmp/{path}`），其余目标（http 链接等）原样渲染。`imageSrc` 是可选参数，文件管理器的预览等其它调用点不带它就一切照旧。
+- 该端点只 serve **这个会话自己那份 `/tmp`**（`sandbox.session_tmp_dir`：开沙箱是会话 `tmp/`，关沙箱是宿主 `/tmp`，与模型看见的路径同源）里的图片文件（png / jpg / jpeg / gif / webp）；`..` 越出该目录直接 400，非图片后缀 400。
+- **缓存**：图片 URL 只带路径、不带内容哈希（模型可以反复覆盖同一个文件名），所以不靠 URL 区分版本，而是所有 `/api/*` 响应都带 `Cache-Control: no-store`——重新生成的 `/tmp/chart.png` 下一轮直接显示新内容，不会命中旧图缓存。
+- 提示词：`prompts.py` 的 `IMAGE_REPLY_PROMPT` 在 `enable_vl` 两种模式下都注入，告知模型可以这么写、只解析 `/tmp`、限四种栅格格式（SVG 不 serve：直接打开会执行脚本）。
+- 导出会话时这些图片一并取回写进 `source/images/`（归档名 `tmp-<序号>-<原文件名>`，导出页面离线也能看），见 `doc/product/export.md`。
+- **尺寸上限**：正文里的图片按比例缩到**一半**——`max-width: 50%`（所在框，也就是聊天列宽的一半）与 `max-height: 50vh`，两张图各自封顶后取更受限的一边，所以两屏高的长截图缩完正好半个聊天框高、不会被拉得吞掉整屏。点击图片弹出深色遮罩看原图（点遮罩任意处关闭）。导出页的 `body` 就是正文框（`max-width: 1000px`），用的是同一套上限。
+
 ## 前端行为
 
 - 点击按钮可多选图片（`accept="image/*"`）。

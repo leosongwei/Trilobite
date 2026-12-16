@@ -60,7 +60,7 @@ from src.trilobite.projects import (
 )
 from src.trilobite.concurrency import create_limiter
 from src.trilobite.jsonio import write_json_atomic
-from src.trilobite.sandbox import bwrap_available
+from src.trilobite.sandbox import bwrap_available, session_tmp_dir
 from src.trilobite.timer import TimerService
 from src.trilobite.version import get_version as get_pkg_version
 from src.trilobite.wbs_db import open_database
@@ -1347,6 +1347,40 @@ async def get_image(name: str, filename: str):
         raise HTTPException(404, "image not found")
     mime = ext_to_mime(path.suffix)
     return Response(path.read_bytes(), media_type=mime)
+
+
+#: Extensions the scratch-dir endpoint serves: the raster formats a browser
+#: renders as a picture (an SVG would run script when opened directly).
+TMP_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+
+
+@app.get("/api/sessions/{name}/tmp/{filepath:path}")
+async def get_tmp_image(name: str, filepath: str):
+    """Serve a picture the session wrote into its own scratch dir.
+
+    The model shows the user a picture with an ordinary markdown image whose
+    target is the ``/tmp`` path it knows (``![chart](/tmp/chart.png)``); the
+    browser cannot read that path, so the chat view rewrites it to this URL.
+    Only image files inside the session's scratch dir are served, and the path
+    may not climb out of it. All ``/api/*`` responses carry
+    ``Cache-Control: no-store``: a regenerated file keeps its path, and the
+    chat must never show the previous picture from cache.
+    """
+    if name in ("", ".", ".."):
+        raise HTTPException(404, "Session not found")
+    session_dir = get_sessions_dir() / name
+    if not session_dir.is_dir():
+        raise HTTPException(404, "Session not found")
+    # Sandbox on: the session's own tmp/ is its /tmp; off: the host's /tmp.
+    tmp_dir = session_tmp_dir(session_dir).resolve()
+    target = (tmp_dir / filepath).resolve()
+    if not target.is_relative_to(tmp_dir):
+        raise HTTPException(400, "invalid image path")
+    if target.suffix.lower() not in TMP_IMAGE_EXTS:
+        raise HTTPException(400, "not an image")
+    if not target.is_file():
+        raise HTTPException(404, "image not found")
+    return Response(target.read_bytes(), media_type=ext_to_mime(target.suffix))
 
 
 # Debug page: every icon used by the frontend, standard Unicode vs the
