@@ -9,6 +9,7 @@
       v-if="turn.text"
       class="message assistant markdown-body"
       v-html="renderedText"
+      @click="onTextClick"
     ></div>
     <ToolEntry
       v-for="(tool, idx) in turn.tools"
@@ -16,11 +17,14 @@
       :tool="tool"
       :latest="latest"
     />
+    <div v-if="zoomed" class="image-zoom" @click="zoomed = null">
+      <img :src="zoomed" @click.stop />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { TurnItem } from '../types'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ToolEntry from './ToolEntry.vue'
@@ -39,4 +43,33 @@ const renderedText = computed(() =>
     imageSrc: (src) => sessionTmpImageSrc(state.currentSession, src),
   }),
 )
+
+// A picture in the reply is capped to half the chat box (see `style.css`), so
+// clicking one opens it large; the overlay closes on any click.
+const zoomed = ref<string | null>(null)
+
+function onTextClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  if (target?.tagName === 'IMG') zoomed.value = target.getAttribute('src')
+}
 </script>
+
+<style scoped>
+.image-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.85);
+  cursor: zoom-out;
+}
+.image-zoom img {
+  max-width: 90vw;
+  max-height: 90vh;
+  object-fit: contain;
+  border-radius: 6px;
+  cursor: default;
+}
+</style>

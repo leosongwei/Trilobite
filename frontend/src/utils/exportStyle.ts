@@ -232,7 +232,8 @@ body {
 }
 .markdown-body a { color: var(--accent-link); text-decoration: none; }
 .markdown-body a:hover { text-decoration: underline; }
-.markdown-body img { max-width: 100%; border-radius: 6px; }
+/* 导出页的正文框就是 body（max-width: 1000px），图片同样 cap 到框的一半宽、一半高 */
+.markdown-body img { max-width: 50%; max-height: 50vh; border-radius: 6px; }
 .markdown-body hr {
   border: none;
   border-top: 1px solid var(--border-subtle);
