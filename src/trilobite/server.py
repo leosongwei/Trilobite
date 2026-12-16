@@ -1426,6 +1426,9 @@ def _wbs_item(store: WorkItemStore, row: dict, ready_ids: set[int] | None = None
         "parent_wi": row.get("parent_wi"),
         "sequence_num": row["sequence_num"],
         "name": row["name"],
+        # Set by the todo pass (ancestor titles joined with ' . '); list and
+        # tree rows carry only their own name.
+        "title_path": row.get("title_path"),
         "description": row.get("description") or "",
         "role": row.get("role"),
         "lane": row.get("lane"),
