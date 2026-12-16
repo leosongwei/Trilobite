@@ -217,6 +217,7 @@ COMMANDS: dict[str, Command] = {
             '   {name:"implement feature ccc", role:"builder", seq:700, lane:"ccc"}]}}',
             '{cmd:"create", args:{items:[\n'
             '   {name:"match the mockup", role:"builder",\n'
+            '    description:"fix the layout as in the screenshot",\n'
             '    images:["/tmp/images/abc123456789.png"]}]}}',
         ],
     ),
