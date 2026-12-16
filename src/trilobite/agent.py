@@ -37,6 +37,7 @@ from src.trilobite.messages import (
 )
 from src.trilobite.prompts import (
     IMAGE_READ_PROMPT,
+    IMAGE_SCRATCH_PROMPT,
     SYSTEM_PROMPT,
     WBS_TOOLS_PROMPT,
     subagent_system_prompt,
@@ -828,12 +829,14 @@ class Agent:
         return "\n".join(lines)
 
     def _build_system_prompt(self) -> str:
-        """Assemble the full system prompt from the role base plus the VLM
-        block and skills listing. The VLM part depends on the session's
-        current model (``enable_vl``), so model switches rebuild it."""
+        """Assemble the full system prompt from the role base plus the image
+        blocks and skills listing. The VLM block depends on the session's
+        current model (``enable_vl``), so model switches rebuild it; the
+        ``/tmp/images`` block applies in both modes."""
         prompt = self._system_base
         if self.enable_vl:
             prompt += "\n\n" + IMAGE_READ_PROMPT
+        prompt += "\n\n" + IMAGE_SCRATCH_PROMPT
         if self._skills_listing:
             prompt += "\n\n" + self._skills_listing
         return prompt
@@ -1976,6 +1979,7 @@ class Agent:
             owner_wi=self._wbs_owner_wi,
             current_wi=self._wbs_current_wi,
             on_wi_closed=getattr(self._wbs_service, "on_wi_closed", None),
+            tmp_dir=self.session_dir / "tmp",
         )
         return dispatch_json(context, args)
 

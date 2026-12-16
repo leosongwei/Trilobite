@@ -27,6 +27,26 @@ models:
 
 该选项作用于两个图片入口：用户上传（`/message`、`/revert` 的图片附件）和 `read` 工具读到的图片。
 
+## 图片存档：session scratch 的 `/tmp/images`
+
+每张落盘的图片在 session scratch 里再放一份副本（`sessions/<id>/tmp/images/<hash>.<ext>`，与 `images/` 下同名同字节），沙箱开启时模型视角就是 **`/tmp/images/<hash>.<ext>`**，之后的轮次里可以用 `read` 把之前看到过的图再读回来（`read` 走同一条 `save_image` 路径，幂等）。规则：
+
+- 用**复制**而不是硬链接：`/tmp` 对 bash 可写，模型动过或删掉 `/tmp/images/x.png` 不能连带损坏 `images/` 里的历史原件。低画质的 `.orig<ext>` 备份不 stage。
+- 写入时机在 `save_image()` 里，幂等（已存在同尺寸文件就跳过），所以用户上传（`/message`、`/revert`、subagent 转贴）与 `read` 工具读到的图片两个入口自动覆盖。
+- 消息里每张图配一条自闭合标记（历史里只存 `Image` 元数据，标记由 `messages.py` 的 API 投影按 `filename` 现算）：
+
+```
+<image path="/tmp/images/abc123456789.png" original_name="Screenshot.png" mime="image/png" />
+```
+
+- `enable_vl: true`：标记是一个独立的 `text` part，**紧贴在它所指的 `image_url` part 之前**（同条消息多图也逐图对位）。
+- `enable_vl: false`：不发 `image_url` part、content 保持纯字符串，标记行仍追加在消息文本之后（每图一行）——非视觉模型也知道文件在哪，怎么处理由它自己决定。
+- 只有图片、没有文字的消息不生成空文本 part：`enable_vl: true` 时该条消息就是它的（标记 + `image_url`）对，`enable_vl: false` 时只有标记行。
+- 系统提示词在**两种模式**下都注入 `/tmp/images` 说明段（图片存档区：可以 `read` 回来，不要往里写文件或删文件）；`IMAGE_READ_PROMPT` 与 `read` 工具的图片说明仍只跟随 `enable_vl`。
+- 上下文压缩的 handoff 提示要求：对话里提到过的图片保留其 `/tmp/images/...` 路径（不转录标记、不复制图片内容）。
+- 未开启 bwrap 的 session 没有这层绑定（`/tmp` 是宿主共享 `/tmp`），`/tmp/images/...` 不存在——这是接受的行为。`/tmp` 是 scratch，模型或 `session clean` 删掉 session 目录时一并消失。
+- WI 描述里挂的图片走另一条路径（`wi_files/` + 调度时铺进 `/tmp/<hash>.<ext>`），见 `doc/product/wbs.md`。
+
 ## 前端行为
 
 - 点击按钮可多选图片（`accept="image/*"`）。
@@ -43,8 +63,8 @@ models:
 - `/api/sessions/{id}/message` 接收 `message` 和可选的 `images` 数组。
 - 图片写入 `sessions/<id>/images/<hash>.ext`，`hash` 是文件内容 SHA256 的前 12 位十六进制字符。
 - `UserMessage` 保存 `Image` 元数据，历史文件只引用文件名，不内嵌 base64。
-- `History.get_api_messages(image_dir=..., enable_vl=...)` 在构造 LLM 请求时把图片编码为 OpenAI 兼容的 `image_url` content part。
-- 当 `enable_vl` 被关闭后（配置里该模型未开启，或会话切换到 `enable_vl: false` 的模型），新的图片附件不会被保存，已存在历史中的图片元数据和文件也**不会被删除**，但它们不会出现在发给 LLM 的请求里，从而可以在非视觉模型上继续对话。
+- `History.get_api_messages(image_dir=..., enable_vl=...)` 在构造 LLM 请求时把图片编码为 OpenAI 兼容的 `image_url` content part（每张图前面另有一条 `<image path=.../>` 标记，见下节）。
+- 当 `enable_vl` 被关闭后（配置里该模型未开启，或会话切换到 `enable_vl: false` 的模型），新的图片附件不会被保存，已存在历史中的图片元数据和文件也**不会被删除**，发送给 LLM 的请求里只有图片路径标记、没有 `image_url` content part，从而可以在非视觉模型上继续对话。
 - `read` 工具读到图片文件时，先把图片归一化为 API 支持的栅格格式（SVG 栅格化为 PNG，其余格式重编码为 PNG/JPEG），存入 `sessions/<id>/images/<hash>.ext`，并返回 `<image filename="..." original_name="..." mime="..." modified="..." />` 标记。该图片会被挂到触发这次工具调用的 user 消息上，下轮 LLM 请求时模型就能看到这张图。无法归一化的文件按文本读取。
 - 只有会话当前模型的 `enable_vl: true` 时，系统提示词和 `read` 工具定义才会包含图片相关的说明（切换模型的瞬间，agent 会重建系统提示词并更新历史首条 system 消息）。`enable_vl: false` 时 `read` 只 advertised 为文本读取工具，避免纯文本模型幻觉自己能读图。
 - 图片通过 `/api/sessions/{id}/images/{filename}` 读取。
