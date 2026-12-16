@@ -250,6 +250,8 @@ export interface WbsItem {
   /** Only children of a WI are ordered; top-level WIs carry no sequence. */
   sequence_num: number | null
   name: string
+  /** Ancestor titles joined with ` . `, ending in `name` (todo rows only). */
+  title_path?: string
   description: string
   role: string | null
   lane: string | null

@@ -31,6 +31,7 @@ from src.trilobite.wbs_store import (
     STATUS_ASN,
     STATUS_CLS,
     STATUS_WRK,
+    TITLE_SEP,
     USER_ROLE,
     WbsError,
     WorkItemStore,
@@ -198,11 +199,12 @@ class WorkItemScheduler:
                 )
                 self.store.drop_lane_session(owner, lane)
         parent = self.store.get(owner) if owner else None
-        base = f"{format_wi(owner)} {parent['name']}" if parent else "WBS"
-        # The lane stays out of the display name: it is a scheduling detail,
-        # the role plus the current WI badge is what a user needs to tell
-        # sessions apart.
-        name = f"{base} · {role}"
+        # The name is the owner's title path plus the role, both joined by
+        # TITLE_SEP, so a nested WI reads `WI00045 上级标题 . 本级标题 . dev`.
+        # The lane stays out of it: it is a scheduling detail, the role plus
+        # the current WI badge is what a user needs to tell sessions apart.
+        base = f"{format_wi(owner)} {self.store.title_path(owner)}" if parent else "WBS"
+        name = f"{base}{TITLE_SEP}{role}"
         session_id, agent = self._create_session(
             name=name,
             working_dir=work_dir,

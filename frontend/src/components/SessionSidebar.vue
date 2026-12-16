@@ -678,7 +678,7 @@ function wbsRoleLabel(s: Session): string {
 }
 
 function wbsRoleTitle(s: Session): string {
-  const owner = s.wbs_owner_wi ? ` · ${formatWi(s.wbs_owner_wi)}` : ''
+  const owner = s.wbs_owner_wi ? ` . ${formatWi(s.wbs_owner_wi)}` : ''
   return `WBS ${wbsRoleLabel(s)}${owner}`
 }
 
