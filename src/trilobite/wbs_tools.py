@@ -189,9 +189,9 @@ COMMANDS: dict[str, Command] = {
             "the scheduler is running: a created role item starts as soon as its turn comes",
             "top-level WIs have no seq: they are independent of each other and every one of "
             "them is runnable right away (seq/place/anchor only apply under a parent WI)",
-            "a node's \"images\" lists session scratch paths (e.g. \"/tmp/images/<file>.png\") — "
-            "the files are copied into the WI's image store and appended to the description as "
-            "![image N](/tmp/<hash>.<ext>) snippets",
+            "a node's \"images\" lists /tmp image paths (e.g. \"/tmp/images/<file>.png\", the "
+            "path from the message's <image .../> marker); the tool attaches those files to "
+            "the WI description",
             'unless the user said to go ahead, gate the work with a role="user" item '
             '("confirm workitems") that comes first among its siblings — at the top level '
             "that means a root node whose FIRST CHILD is the gate, since top-level items "
@@ -247,8 +247,8 @@ COMMANDS: dict[str, Command] = {
             (
                 "images",
                 "list",
-                "session scratch paths (e.g. \"/tmp/images/<file>.png\") to attach to the "
-                "description — appended to the ones already attached",
+                "/tmp image paths (e.g. \"/tmp/images/<file>.png\") to attach to the WI "
+                "description — added to the ones already attached",
             ),
             ("move_to", "int", "re-parent this subtree under another WI"),
             ("place", "str", '"end" (default) | "before" | "after" (with move_to)'),
@@ -261,8 +261,6 @@ COMMANDS: dict[str, Command] = {
             "top-level WIs are not ordered: seq only applies to children of a WI",
             "depends_on is a DAG on top of the tree: a WI runs only after every listed WI is closed",
             "a dependency that would close a cycle is rejected",
-            "images are copied into the WI's image store and get a "
-            "![image N](/tmp/<hash>.<ext>) snippet appended to the description",
         ],
         examples=[
             '{cmd:"update", args:{wi:423, name:"coding v2"}}',
