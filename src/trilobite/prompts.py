@@ -152,6 +152,9 @@ addressed. Preserve what you genuinely need to continue:
   finish, decisions already made for upcoming steps, obstacles you can foresee
   and how to handle them. Anything you settle here is one less thing the next
   turn must rediscover.
+- Any image mentioned in the conversation (above all images the user pasted):
+  keep its `/tmp/images/...` path so you can read it again later. Do not
+  transcribe the markers and do not copy the image content.
 
 Be honest about uncertainty. If something was claimed done but never verified,
 say so plainly and treat it as unverified. Be concise and proportional to the
@@ -189,6 +192,16 @@ tool result contains a self-closing `<image .../>` marker such as
 modified="2026-07-29 08:38:00" />`. The actual image is then sent as a follow-up
 user message and is visible to you as an image input. Use the marker only as
 metadata; the image content itself is in the follow-up user message.
+"""
+
+#: Injected in both modes: a non-vision model must know the files exist too.
+IMAGE_SCRATCH_PROMPT = """# Images in /tmp/images
+
+Images from the chat are also files under `/tmp/images/` in this session's
+scratch. Messages announce each one with a `<image path="/tmp/images/..." ... />`
+marker; `read` that path to look at the image again later (no vision: inspect
+it with `bash`). `/tmp/images/` is the image archive -- do not write or delete
+files there.
 """
 
 

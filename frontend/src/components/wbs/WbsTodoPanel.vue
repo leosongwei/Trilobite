@@ -16,7 +16,7 @@
           <div v-for="item in needYou" :key="item.wi_number" class="todo-item">
             <div class="item-line" @click="emit('select', item.wi_number)">
               <span class="item-wi mono">{{ item.display }}</span>
-              <span class="item-name" :title="item.description || item.name">{{ item.name }}</span>
+              <span class="item-name" :title="item.description || titleOf(item)">{{ titleOf(item) }}</span>
               <WbsStatusBadge :status="item.status" :review-result="item.review_result" :attention="item.attention" />
             </div>
             <div class="item-meta">
@@ -54,7 +54,7 @@
           <div v-for="item in running" :key="item.wi_number" class="todo-item compact">
             <div class="item-line" @click="emit('select', item.wi_number)">
               <span class="item-wi mono">{{ item.display }}</span>
-              <span class="item-name" :title="item.description || item.name">{{ item.name }}</span>
+              <span class="item-name" :title="item.description || titleOf(item)">{{ titleOf(item) }}</span>
             </div>
             <div class="item-meta">
               <button
@@ -83,7 +83,7 @@
           <div v-for="item in queued" :key="item.wi_number" class="todo-item compact">
             <div class="item-line" @click="emit('select', item.wi_number)">
               <span class="item-wi mono">{{ item.display }}</span>
-              <span class="item-name" :title="item.description || item.name">{{ item.name }}</span>
+              <span class="item-name" :title="item.description || titleOf(item)">{{ titleOf(item) }}</span>
               <span v-if="item.role" class="item-role">{{ item.role }}</span>
             </div>
             <div class="item-meta">
@@ -103,7 +103,7 @@
           <div v-for="item in issues" :key="item.wi_number" class="todo-item">
             <div class="item-line" @click="emit('select', item.wi_number)">
               <span class="item-wi mono">{{ item.display }}</span>
-              <span class="item-name">{{ item.name }}</span>
+              <span class="item-name">{{ titleOf(item) }}</span>
             </div>
             <div class="item-issue">{{ item.reason }}</div>
           </div>
@@ -165,6 +165,13 @@ onUnmounted(() => {
 function withReason(item: WbsItem): WbsItem & { reason: string } {
   const reason = item.last_error || item.attention || item.name
   return { ...item, reason }
+}
+
+// A title reads as its ancestor chain joined with ` . ` (the backend's
+// title_path), so a subtask shows where in the tree it sits; a root WI is
+// just its own title.
+function titleOf(item: WbsItem): string {
+  return item.title_path || item.name
 }
 
 const needYou = computed(() => (props.todo?.need_you ?? []).map(withReason))

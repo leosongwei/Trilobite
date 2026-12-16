@@ -26,11 +26,13 @@ from src.trilobite.prompts import (
     WBS_REVIEW_FEEDBACK_TEMPLATE,
     WBS_TASK_TEMPLATE,
 )
+from src.trilobite.sandbox import session_tmp_dir
 from src.trilobite.wbs_store import (
     MAX_NUDGES,
     STATUS_ASN,
     STATUS_CLS,
     STATUS_WRK,
+    TITLE_SEP,
     USER_ROLE,
     WbsError,
     WorkItemStore,
@@ -163,9 +165,9 @@ class WorkItemScheduler:
             # The scheduler reserved the slot; ownership moves to the run.
             agent._auto_slot_held = True
         # Images attached to the WI live under the config directory; stage them
-        # in the session's scratch dir so the model can open them.
+        # where the session sees /tmp so the paths in the description open.
         attached = [entry["filename"] for entry in self.store.files_of(wi)]
-        images = stage_for_session(attached, Path(agent.session_dir) / "tmp")
+        images = stage_for_session(attached, session_tmp_dir(agent.session_dir))
         prompt = self.compose_task_prompt(item, agent, images)
         try:
             await agent.start(prompt)
@@ -198,11 +200,12 @@ class WorkItemScheduler:
                 )
                 self.store.drop_lane_session(owner, lane)
         parent = self.store.get(owner) if owner else None
-        base = f"{format_wi(owner)} {parent['name']}" if parent else "WBS"
-        # The lane stays out of the display name: it is a scheduling detail,
-        # the role plus the current WI badge is what a user needs to tell
-        # sessions apart.
-        name = f"{base} · {role}"
+        # The name is the owner's title path plus the role, both joined by
+        # TITLE_SEP, so a nested WI reads `WI00045 上级标题 . 本级标题 . dev`.
+        # The lane stays out of it: it is a scheduling detail, the role plus
+        # the current WI badge is what a user needs to tell sessions apart.
+        base = f"{format_wi(owner)} {self.store.title_path(owner)}" if parent else "WBS"
+        name = f"{base}{TITLE_SEP}{role}"
         session_id, agent = self._create_session(
             name=name,
             working_dir=work_dir,
@@ -238,9 +241,8 @@ class WorkItemScheduler:
             or "    (none)"
         )
         project = self.store.project_of(wi)
-        tmp_dir = Path(agent.session_dir) / "tmp"
         image_text = (
-            "\n".join(f"    {tmp_dir / name}" for name in images)
+            "\n".join(f"    /tmp/{name}" for name in images)
             if images
             else "    (none)"
         )

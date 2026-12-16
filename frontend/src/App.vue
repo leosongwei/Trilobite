@@ -109,7 +109,7 @@ const currentSessionInfo = computed(() =>
 
 // A WBS lane session works on one work item at a time; the banner carries its
 // number (linking back to the detail page in the Work Items panel) and its
-// title path (ancestor titles joined with '.', just its own for a root WI).
+// title path (ancestor titles joined with ' . ', just its own for a root WI).
 const wbsWi = computed(() => currentSessionInfo.value?.wbs_current_wi ?? null)
 const wbsWiTitle = computed(() => currentSessionInfo.value?.wbs_current_wi_title ?? '')
 
