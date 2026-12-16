@@ -143,6 +143,18 @@ class Image:
             },
         }
 
+    def marker(self) -> str:
+        """The ``<image path=.../>`` line that tells the model this image exists.
+
+        The path is the copy staged in the session scratch by ``save_image``
+        (``/tmp/images/<filename>`` inside the sandbox), so the model can read
+        the file again later -- with or without vision.
+        """
+        return (
+            f'<image path="/tmp/images/{self.filename}" '
+            f'original_name="{self.original_name}" mime="{self.mime_type}" />'
+        )
+
 
 class UserMessage(Message):
     def __init__(
@@ -169,16 +181,7 @@ class UserMessage(Message):
         self.images = images or []
 
     def to_api_dicts(self, image_dir: Path | None = None, enable_vl: bool = True) -> list[dict]:
-        if not self.images or not enable_vl:
-            return [{"role": "user", "content": self.content}]
-        if image_dir is None:
-            raise ValueError("UserMessage with images requires an image_dir to build API payload")
-        parts: list[dict] = []
-        if self.content:
-            parts.append({"type": "text", "text": self.content})
-        for img in self.images:
-            parts.append(img.to_api_part(image_dir))
-        return [{"role": "user", "content": parts}]
+        return [combine_new_messages([self], image_dir=image_dir, enable_vl=enable_vl)]
 
     def to_storage_dict(self) -> dict:
         d: dict = {"type": "user", "id": self._id, "content": self.content}
@@ -488,37 +491,54 @@ def message_from_storage(d: dict) -> Message:
 def combine_new_messages(messages: list[UserMessage], image_dir: Path | None = None, enable_vl: bool = True) -> dict:
     """Combine consecutive user messages into one API user dict.
 
-    A single message is passed through unchanged. Multiple messages are joined
-    with a ``<multi_message/>`` separator before each one, so the model can
-    tell these are several distinct user inputs (e.g. steering messages, or a
-    steering message followed by a compact prompt) rather than one typed
-    message. The system prompt explains the marker.
+    A single message is passed through unchanged (unless it carries images).
+    Multiple messages are joined with a ``<multi_message/>`` separator before
+    each one, so the model can tell these are several distinct user inputs
+    (e.g. steering messages, or a steering message followed by a compact
+    prompt) rather than one typed message. The system prompt explains the
+    marker.
 
-    When any message carries images and ``enable_vl`` is true, ``content``
-    becomes a list of OpenAI-style parts (text + image_url). ``image_dir`` is
-    required in that case so the stored image files can be read and
-    base64-encoded. When ``enable_vl`` is false, image parts are dropped but
-    the text is kept, so the same history can be reused on a non-vision model
-    without deleting the image metadata from the persisted history.
+    Every image is announced with an ``<image path="/tmp/images/..." ... />``
+    marker naming its copy in the session scratch -- in both modes, so even a
+    non-vision model knows which files exist and where. ``enable_vl`` decides
+    only whether the bytes ride along: with ``True`` the image also produces
+    an ``image_url`` content part right after its marker and ``content``
+    becomes a list of parts (``image_dir`` is then required to read the stored
+    files); with ``False`` image parts are dropped but the markers stay, so
+    the same history can be reused on a non-vision model without deleting the
+    image metadata from the persisted history.
+
+    Per message the order is: its text (if any) + for each image its marker
+    then its ``image_url`` part. A pure-image message has no text part of its
+    own; its marker is label enough, so no separator-only part is invented.
     """
-    has_images = enable_vl and any(m.images for m in messages)
+    has_images = any(m.images for m in messages)
     if not has_images:
         if len(messages) == 1:
             return {"role": "user", "content": messages[0].content}
-        parts = [f"<multi_message/>\n{m.content}" for m in messages]
-        return {"role": "user", "content": "\n".join(parts)}
+        texts = [f"<multi_message/>\n{m.content}" for m in messages]
+        return {"role": "user", "content": "\n".join(texts)}
 
-    if image_dir is None:
+    if enable_vl and image_dir is None:
         raise ValueError("combine_new_messages with images requires image_dir")
-    parts: list[dict] = []
+    if enable_vl:
+        parts: list[dict] = []
+        for i, m in enumerate(messages):
+            prefix = "<multi_message/>\n" if i > 0 else ""
+            if m.content:
+                parts.append({"type": "text", "text": prefix + m.content})
+            elif i > 0 and not m.images:
+                parts.append({"type": "text", "text": prefix})
+            for img in m.images:
+                parts.append({"type": "text", "text": img.marker()})
+                parts.append(img.to_api_part(image_dir))
+        if not parts:
+            return {"role": "user", "content": ""}
+        return {"role": "user", "content": parts}
+    blocks: list[str] = []
     for i, m in enumerate(messages):
         prefix = "<multi_message/>\n" if i > 0 else ""
-        if m.content:
-            parts.append({"type": "text", "text": prefix + m.content})
-        elif i > 0:
-            parts.append({"type": "text", "text": prefix})
-        for img in m.images:
-            parts.append(img.to_api_part(image_dir))
-    if not parts:
-        return {"role": "user", "content": ""}
-    return {"role": "user", "content": parts}
+        lines = [img.marker() for img in m.images]
+        body = "\n".join([m.content, *lines]) if m.content else "\n".join(lines)
+        blocks.append(prefix + body)
+    return {"role": "user", "content": "\n".join(blocks)}

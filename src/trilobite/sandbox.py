@@ -154,6 +154,21 @@ def bwrap_available() -> bool:
         return False
 
 
+def session_tmp_dir(session_dir: Path) -> Path:
+    """Host path of the session's ``/tmp``.
+
+    Under bwrap it is the session's own ``tmp/`` (bound over ``/tmp`` for bash
+    and the file-tool worker alike); with the sandbox off it is the host's
+    ``/tmp``. The session switch lives in ``session.json``; old sessions
+    default to sandboxed, like the server.
+    """
+    try:
+        info = json.loads((Path(session_dir) / "session.json").read_text())
+    except (OSError, ValueError):
+        info = {}
+    return Path(session_dir) / "tmp" if info.get("use_bwrap", True) else Path("/tmp")
+
+
 def build_bwrap_argv(
     command: Sequence[str],
     writable_dirs: Sequence[Path] = (),

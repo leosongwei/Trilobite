@@ -26,6 +26,7 @@ from src.trilobite.prompts import (
     WBS_REVIEW_FEEDBACK_TEMPLATE,
     WBS_TASK_TEMPLATE,
 )
+from src.trilobite.sandbox import session_tmp_dir
 from src.trilobite.wbs_store import (
     MAX_NUDGES,
     STATUS_ASN,
@@ -164,9 +165,9 @@ class WorkItemScheduler:
             # The scheduler reserved the slot; ownership moves to the run.
             agent._auto_slot_held = True
         # Images attached to the WI live under the config directory; stage them
-        # in the session's scratch dir so the model can open them.
+        # where the session sees /tmp so the paths in the description open.
         attached = [entry["filename"] for entry in self.store.files_of(wi)]
-        images = stage_for_session(attached, Path(agent.session_dir) / "tmp")
+        images = stage_for_session(attached, session_tmp_dir(agent.session_dir))
         prompt = self.compose_task_prompt(item, agent, images)
         try:
             await agent.start(prompt)
@@ -240,9 +241,8 @@ class WorkItemScheduler:
             or "    (none)"
         )
         project = self.store.project_of(wi)
-        tmp_dir = Path(agent.session_dir) / "tmp"
         image_text = (
-            "\n".join(f"    {tmp_dir / name}" for name in images)
+            "\n".join(f"    /tmp/{name}" for name in images)
             if images
             else "    (none)"
         )

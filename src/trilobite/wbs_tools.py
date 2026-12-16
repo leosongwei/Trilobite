@@ -22,9 +22,12 @@ result and then ends the run without another upstream request.
 """
 
 import json
+import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
+from src.trilobite.image_storage import ext_to_mime
 from src.trilobite.wbs_store import (
     MAX_DEPTH,
     WbsError,
@@ -32,6 +35,7 @@ from src.trilobite.wbs_store import (
     format_wi,
     parse_wi,
 )
+from src.trilobite.wi_files import MAX_IMAGE_BYTES, store_image
 
 MAIN = "main"
 WBS = "wbs"
@@ -95,6 +99,9 @@ ALIASES = {
     "move_to": "move_to",
     "move": "move_to",
     "new_parent": "move_to",
+    "images": "images",
+    "image": "images",
+    "pics": "images",
 }
 
 
@@ -172,7 +179,7 @@ COMMANDS: dict[str, Command] = {
             (
                 "items",
                 "list",
-                "[{name, description?, role?, seq?, lane?, review?, children?}] — "
+                "[{name, description?, role?, seq?, lane?, review?, images?, children?}] — "
                 'a leaf without "role" becomes a human task (role "user")',
             ),
         ],
@@ -182,6 +189,9 @@ COMMANDS: dict[str, Command] = {
             "the scheduler is running: a created role item starts as soon as its turn comes",
             "top-level WIs have no seq: they are independent of each other and every one of "
             "them is runnable right away (seq/place/anchor only apply under a parent WI)",
+            "a node's \"images\" lists /tmp image paths (e.g. \"/tmp/images/<file>.png\", the "
+            "path from the message's <image .../> marker); the tool attaches those files to "
+            "the WI description",
             'unless the user said to go ahead, gate the work with a role="user" item '
             '("confirm workitems") that comes first among its siblings — at the top level '
             "that means a root node whose FIRST CHILD is the gate, since top-level items "
@@ -205,6 +215,10 @@ COMMANDS: dict[str, Command] = {
             '   {name:"implement feature aaa", role:"builder", seq:700, lane:"aaa"},\n'
             '   {name:"implement feature bbb", role:"builder", seq:700, lane:"bbb"},\n'
             '   {name:"implement feature ccc", role:"builder", seq:700, lane:"ccc"}]}}',
+            '{cmd:"create", args:{items:[\n'
+            '   {name:"match the mockup", role:"builder",\n'
+            '    description:"fix the layout as in the screenshot",\n'
+            '    images:["/tmp/images/abc123456789.png"]}]}}',
         ],
     ),
     "update": Command(
@@ -231,6 +245,12 @@ COMMANDS: dict[str, Command] = {
                 "list",
                 "WI numbers this one waits for (replaces the list; empty list clears)",
             ),
+            (
+                "images",
+                "list",
+                "/tmp image paths (e.g. \"/tmp/images/<file>.png\") to attach to the WI "
+                "description — added to the ones already attached",
+            ),
             ("move_to", "int", "re-parent this subtree under another WI"),
             ("place", "str", '"end" (default) | "before" | "after" (with move_to)'),
             ("anchor", "int", "sibling used by place=before/after"),
@@ -243,7 +263,10 @@ COMMANDS: dict[str, Command] = {
             "depends_on is a DAG on top of the tree: a WI runs only after every listed WI is closed",
             "a dependency that would close a cycle is rejected",
         ],
-        examples=['{cmd:"update", args:{wi:423, name:"coding v2"}}'],
+        examples=[
+            '{cmd:"update", args:{wi:423, name:"coding v2"}}',
+            '{cmd:"update", args:{wi:423, images:["/tmp/images/abc123456789.png"]}}',
+        ],
     ),
     "cancel": Command(
         name="cancel",
@@ -303,6 +326,8 @@ class ToolContext:
     owner_wi: int | None = None
     current_wi: int | None = None
     on_wi_closed: Callable[[int], None] | None = None
+    #: Host path of the calling session's ``/tmp`` (``sandbox.session_tmp_dir``).
+    tmp_dir: Path | None = None
 
 
 # ----------------------------------------------------------------------
@@ -599,6 +624,12 @@ def _cmd_get(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[s
     if row.get("description"):
         lines.append("description:")
         lines.extend(f"  {line}" for line in _clip(row["description"]).split("\n"))
+    images = store.files_of(wi)
+    if images:
+        lines.append("images (staged at /tmp/<filename> when dispatched):")
+        for entry in images:
+            label = entry["name"] or entry["filename"]
+            lines.append(f"  {label}  /tmp/{entry['filename']}")
     if row["children"]:
         lines.append("children:")
         for child in row["children"]:
@@ -698,12 +729,118 @@ def _project_default(ctx: ToolContext, args: dict[str, Any], parent: int | None)
     return ctx.project_id if parent is None else None
 
 
+# ----------------------------------------------------------------------
+# images attached from the session scratch
+# ----------------------------------------------------------------------
+#: Where the model's ``/tmp`` starts (see ``sandbox.session_tmp_dir``).
+SCRATCH_ROOT = "/tmp"
+
+
+def _next_image_number(files: list[dict]) -> int:
+    """Next caption number, matching what the editor would write (``image N``)."""
+    highest = 0
+    for entry in files:
+        match = re.match(r"image\s+(\d+)$", (entry.get("name") or "").strip(), re.I)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return max(highest, len(files)) + 1
+
+
+def _read_scratch_image(ctx: ToolContext, ref: Any) -> tuple[bytes, str, str]:
+    """Read one image from ``/tmp/...`` (the session's scratch).
+
+    Only ``/tmp`` is readable here: this tool has no permission prompt of its
+    own, so another path must not slip through.
+    """
+    if ctx.tmp_dir is None:
+        raise WbsError("Error: images can only be attached from a server session.")
+    text = str(ref or "").strip()
+    if not text.startswith(SCRATCH_ROOT + "/"):
+        raise WbsError(
+            f'Error: image "{text}" must be a /tmp path, e.g. "/tmp/images/<file>.png".'
+        )
+    root = ctx.tmp_dir.resolve()
+    path = (root / text[len(SCRATCH_ROOT):].lstrip("/")).resolve()
+    if root not in path.parents or not path.is_file():
+        raise WbsError(f'Error: "{text}" is not a file in /tmp.')
+    data = path.read_bytes()
+    if len(data) > MAX_IMAGE_BYTES:
+        raise WbsError(f'Error: "{text}" is larger than {MAX_IMAGE_BYTES // (1024 * 1024)}MB.')
+    mime = ext_to_mime(path.suffix)
+    if not mime.startswith("image/"):
+        raise WbsError(f'Error: "{text}" is not an image file.')
+    return data, mime, path.name
+
+
+def _attach_images(
+    ctx: ToolContext, description: str, refs: Any, existing: list[dict]
+) -> tuple[str, list[dict]]:
+    """Copy session images into the WI image store and name them in the text.
+
+    Same shape the editor writes: the files are appended to the WI's attachment
+    list as ``image N`` and a ``![image N](/tmp/<hash>.<ext>)`` snippet is
+    appended to the description, so a human reading it sees where the image
+    sits and the dispatched session finds the staged file at that path.
+    """
+    if isinstance(refs, str):
+        refs = [refs]
+    if not isinstance(refs, list):
+        raise WbsError(
+            'Error: "images" must be a list of session image paths like '
+            '["/tmp/images/<file>.png"].'
+        )
+    files = [dict(entry) for entry in existing]
+    body = description or ""
+    index = _next_image_number(files)
+    for ref in refs:
+        data, mime, original = _read_scratch_image(ctx, ref)
+        try:
+            filename = store_image(data, mime, original)
+        except OSError as exc:
+            raise WbsError(f'Error: could not store image "{ref}": {exc}')
+        if any(entry["filename"] == filename for entry in files):
+            continue  # the very same bytes are already attached
+        name = f"image {index}"
+        index += 1
+        files.append({"filename": filename, "name": name})
+        if f"](/tmp/{filename})" in body:
+            continue  # the description already points at this file
+        snippet = f"![{name}](/tmp/{filename})"
+        body = f"{body.rstrip()}\n{snippet}" if body.strip() else snippet
+    return body, files
+
+
+def _prepare_node(ctx: ToolContext, node: dict) -> dict:
+    """Turn one create-item node's ``images`` paths into stored attachments."""
+    refs = node.get("images")
+    if refs:
+        description = node.get("description", node.get("desc")) or ""
+        description, files = _attach_images(ctx, str(description), refs, [])
+        node.pop("desc", None)
+        node["description"] = description
+        node["images"] = files
+    children = node.get("children")
+    if isinstance(children, list):
+        node["children"] = _prepare_items(ctx, children)
+    return node
+
+
+def _prepare_items(ctx: ToolContext, items: Any) -> Any:
+    """Walk a create payload, turning session image paths into attachments."""
+    if isinstance(items, dict):
+        return _prepare_node(ctx, dict(items))
+    if not isinstance(items, list):
+        return items  # let the store report the shape error
+    return [_prepare_node(ctx, dict(node)) if isinstance(node, dict) else node for node in items]
+
+
 def _cmd_create(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dict[str, Any]:
     store = ctx.store
     _require(command, args, "items")
     items = args["items"]
     if isinstance(items, dict):
         items = [items]
+    items = _prepare_items(ctx, items)
     parent = parse_wi(args["parent"]) if args.get("parent") not in (None, "") else None
     result = store.create_tree(
         items,
@@ -723,6 +860,13 @@ def _cmd_create(ctx: ToolContext, command: Command, args: dict[str, Any]) -> dic
     plan = _group_summary(store, created)
     if plan:
         lines.append(plan)
+    attached = [
+        f"{format_wi(wi)} ({len(files)} image(s))"
+        for wi in created
+        if (files := store.files_of(wi))
+    ]
+    if attached:
+        lines.append("Attached images: " + ", ".join(attached))
     if result.get("renumbered"):
         lines.append("Siblings of this task list were renumbered to make room.")
     lines.append("Creating never starts a run; the scheduler picks items up when their turn comes.")
@@ -852,6 +996,20 @@ def _update_fields(ctx: ToolContext, command: Command, args: dict[str, Any]) -> 
     wi = parse_wi(args["wi"])
     if args.get("depends_on") is not None:
         store.set_deps(wi, args["depends_on"], author=ctx.author)
+    desc_given = args.get("desc") is not None
+    images: list[dict] | None = None
+    images_added = 0
+    if args.get("images") is not None:
+        existing = store.files_of(wi)
+        description = args.get("desc")
+        if description is None:
+            description = store.must_get(wi).get("description") or ""
+        description, images = _attach_images(
+            ctx, str(description), args["images"], existing
+        )
+        images_added = len(images) - len(existing)
+        if images_added or desc_given:
+            args["desc"] = description
     lane = args.get("lane", "keep")
     if isinstance(lane, str) and lane.strip() == "" and "lane" in args:
         lane = None
@@ -867,12 +1025,21 @@ def _update_fields(ctx: ToolContext, command: Command, args: dict[str, Any]) -> 
         move_to=args.get("move_to"),
         place=str(args.get("place") or "end"),
         anchor=args.get("anchor"),
+        images=images,
         dry_run=_flag(args.get("dry_run")),
         author=ctx.author,
     )
     if result.get("dry_run"):
         return {"result": f"Dry run (nothing written): {format_wi(wi)} → {result['updates']}"}
-    changes = ", ".join(f"{key}={value!r}" for key, value in result["updates"].items())
+    updates = dict(result["updates"])
+    if images_added and not desc_given:
+        # The description only changed because the snippets were appended.
+        updates.pop("description", None)
+    changes = ", ".join(f"{key}={value!r}" for key, value in updates.items())
+    if images_added:
+        changes = (changes + ", " if changes else "") + f"attached {images_added} image(s)"
+    elif images is not None:
+        changes = (changes + ", " if changes else "") + "images already attached"
     text = f"Updated {format_wi(wi)}: {changes or 'no change'}."
     if result.get("renumbered"):
         text += " Siblings renumbered."

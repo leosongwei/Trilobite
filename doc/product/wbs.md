@@ -44,7 +44,7 @@
 
 run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `attention='stalled'` 等人处理。用户点"停止"会把该 WI 标 `interrupted` 并把 lane 置 `stopped`，不会被自动催活。
 
-派发时把该 WI 关联的图片（`wi_files` 表里的文件）从 `wi_files/` 拷进 lane 会话的 `tmp/`（即会话里的 `/tmp`），新会话与已存在会话注入下一个 WI 都做；`<WI_scheduler>` 任务消息多一段 `images` 列出这些文件的绝对路径，提示模型自己用 `read` 打开查看。登记了但文件已不存在的直接跳过，不影响派发；评审迭代拷贝子树时图片记录一并复制。
+派发时把该 WI 关联的图片（`wi_files` 表里的文件）从 `wi_files/` 拷进会话看得见的 `/tmp`（`sandbox.session_tmp_dir`：开沙箱是会话自己的 `tmp/`，关沙箱是宿主 `/tmp`），新会话与已存在会话注入下一个 WI 都做；`<WI_scheduler>` 任务消息多一段 `images` 列出 **`/tmp/<哈希>.<ext>`**（与描述里的 markdown 片段同一条路径，且隐式授权、不走权限审批），提示模型自己用 `read` 打开查看。登记了但文件已不存在的直接跳过，不影响派发；评审迭代拷贝子树时图片记录一并复制。
 
 ## 唯一工具：`wbs`
 
@@ -62,11 +62,12 @@ run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `a
 - `args` 可以是具名对象或位置数组；参数名容忍别名（`seq`/`sequence_num`、`lane`/`channel`、`desc`/`description`、`project`/`project_id`…），WI 号 `WI00423` 与 `423` 等价。
 - `help <cmd>` 支持 `{cmd:"help",args:{cmd:"create"}}`、`args:["create"]`、`"help create"`、`"help.create"` 等写法；`help all` 一次看全；对当前会话不可用的命令只报错、不给用法。
 - `complete`/`review` 成功返回 `{"wi_closed": true}`：结果照常落盘与广播，但**不再发起下一次 LLM 请求**，run 到此结束。
-- `get` 打印该 WI 的 `description`（任务简报本身，不截断到看不见）以及每个子 WI 的一行描述摘要，外加状态、lane、评审标记、lane 会话与 notes——复刻/核对一棵树不需要绕去查库。
+- `get` 打印该 WI 的 `description`（任务简报本身，不截断到看不见）以及每个子 WI 的一行描述摘要，外加状态、lane、评审标记、挂的图片、lane 会话与 notes——复刻/核对一棵树不需要绕去查库。
 - `list` 的每行带一列 `session`：**此刻正在派发该 WI 的 lane 会话状态**（`assigned`/`running`/`stalled`…，没有会话持有它时为 `-`），一眼看出哪个 WI 在跑。状态取自 `wi_lane_sessions.current_wi`，整表一次查询，不逐行查库。
-- `create` 的 `items` 每项支持 `name`/`description`/`role`/`seq`/`lane`/`review`/`children`；返回的输出**按父节点分块**描述新建项（每个父节点一块，块内再按序号档分组，同档多子项才写「in parallel」）——序号只在同一个父节点下才有意义，跨层同名序号不会再被混成一行并行档。
+- `create` 的 `items` 每项支持 `name`/`description`/`role`/`seq`/`lane`/`review`/`images`/`children`；返回的输出**按父节点分块**描述新建项（每个父节点一块，块内再按序号档分组，同档多子项才写「in parallel」）——序号只在同一个父节点下才有意义，跨层同名序号不会再被混成一行并行档。
+- 图片（`create` 的节点里、`update` 的参数里都是 `images` 列表）：给的是**会话 `/tmp` 下的路径**（如 `/tmp/images/<哈希>.png`，用户贴入聊天的图已经在那里，见 `doc/product/vlm.md`），由 `wbs` 工具把文件拷进 WI 图片库（`wi_files/`，与 UI 上传同一个内容寻址存储）、登记成 `image N`，并在描述末尾追加 `![image N](/tmp/<哈希>.<ext>)` 片段——与编辑器的行为一致。只接受 `/tmp/...`：这个工具没有自己的权限审批，越界路径（含 `..`）直接拒绝，非图片、超 20MB 也拒绝。`update` 的 `images` 是**追加**（已挂的保持不动，同一份字节不重复挂）；`create` 的 `images` 按节点各自归属。
 - `create` 的 `dry_run: true` 只返回算出来的序号计划，且是**整棵树的缩进预览**：每层都按「自己会被分配的序号 + 名称 + 角色/lane/评审标记（+ 前置）」渲染到底，末尾点出哪些层的哪个序号档是并行的（多会话同时启动）。子项序号按与实际写入同一套规则算出（默认步长 100、显式 `seq` 生效）。顶层项没有序号：给它 `seq` 或 `place`/`anchor` 会被拒绝。创建本身不启动 run，但调度器默认在跑，所以任务轮到时会被自动派发（这就是建树默认先放 `confirm workitems` 闸口的原因）。
-- `update` 改名称/描述/角色/lane/序号/项目/评审标记/前置/换父：`seq` 直接取该值，与已有兄弟同号即并入那个并行档（与 UI 同一套取号规则；顶层 WI 没有序号，传 `seq` 报错），`review: true|false` 只能在原子 WI 上开或关，带子 WI 的节点拒绝，`project` 只对顶层有效；序号/项目/评审标记任何状态都能改，角色/lane/换父仍要求 `ASN`。
+- `update` 改名称/描述/角色/lane/序号/项目/评审标记/前置/换父/加图：`seq` 直接取该值，与已有兄弟同号即并入那个并行档（与 UI 同一套取号规则；顶层 WI 没有序号，传 `seq` 报错），`review: true|false` 只能在原子 WI 上开或关，带子 WI 的节点拒绝，`project` 只对顶层有效；序号/项目/评审标记任何状态都能改，角色/lane/换父仍要求 `ASN`。
 - 子任务表的批量保存走 `WorkItemStore.save_children()`：**单事务**写完「字段编辑 + 顺序 + 新增子 WI」。顺序调整是把现有序号做一次置换（不重排无关兄弟，并行组不拆），只有 ASN 项能这样调序；行的 `seq` 也可以直接给（任何状态），此时按 `update_item(seq=…)` 的规则取号（同号即并入并行档，不重排邻居）；角色只能在「原子 + ASN」时改；名称/描述随时可改。一次事务的意义是调度器只看到最终状态，不会在执行中途看到应用了一半的重排。
 - 所有拒绝都返回 `Error: …` + 正确用法，让模型自我纠正。
 

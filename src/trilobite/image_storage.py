@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image as PILImage
 
 from src.trilobite.messages import Image
+from src.trilobite.sandbox import session_tmp_dir
 
 # Raster formats the completions API accepts as image_url content parts.
 _API_IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -155,6 +156,18 @@ def transcode_image(data: bytes, mime_type: str) -> tuple[bytes, str] | None:
     return out, "image/jpeg"
 
 
+def stage_scratch_copy(session_dir: Path, filename: str, data: bytes) -> None:
+    """Mirror a stored image where the session sees ``/tmp/images/<filename>``.
+
+    Idempotent: an already staged file of the same size is left alone.
+    """
+    target = session_tmp_dir(session_dir) / "images" / filename
+    if target.is_file() and target.stat().st_size == len(data):
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+
+
 def save_image(
     session_dir: Path,
     data: bytes,
@@ -173,6 +186,11 @@ def save_image(
     (when that shrinks it); the untouched original is kept alongside as
     ``<hash>.orig<ext>`` purely as a disk backup -- it is never referenced by
     history and never served.
+
+    A copy of the stored bytes is also staged where the session sees
+    ``/tmp/images/<hash>.ext``, so the model can reopen the image in later
+    turns by reading that path. Copies, not hard links: ``/tmp`` is writable
+    from bash and must not be able to damage the archived original.
     """
     normalized = normalize_image(data, mime_type)
     if normalized is None:
@@ -192,6 +210,7 @@ def save_image(
     ext = image_ext(stored_mime)
     filename = f"{hashlib.sha256(stored).hexdigest()[:12]}{ext}"
     (images_dir / filename).write_bytes(stored)
+    stage_scratch_copy(session_dir, filename, stored)
     return Image(
         filename=filename,
         mime_type=stored_mime,
