@@ -1266,12 +1266,22 @@ def _fs_resolve(agent: Agent, path: str) -> Path:
     if perm_path or error:
         raise HTTPException(status_code=400, detail=error or "path outside workspace")
     tmp_root = _fs_tmp_root(agent)
-    if tmp_root == _HOST_TMP or not filepath.is_relative_to(_HOST_TMP):
-        return filepath
+    roots = _fs_workspace_roots(agent)
     # A workspace that itself lives under /tmp keeps its real path.
-    if any(filepath.is_relative_to(r) for r in _fs_workspace_roots(agent)):
-        return filepath
-    return tmp_root / filepath.relative_to(_HOST_TMP)
+    if (
+        tmp_root != _HOST_TMP
+        and filepath.is_relative_to(_HOST_TMP)
+        and not any(filepath.is_relative_to(r) for r in roots)
+    ):
+        filepath = tmp_root / filepath.relative_to(_HOST_TMP)
+    # The /tmp rewrite looks the path up a second time, and every open below
+    # follows symlinks at read time rather than here: a link inside the session
+    # scratch (or the workspace) must not lead out of the session's roots.
+    allowed = [r.resolve() for r in roots + [tmp_root]]
+    resolved = filepath.resolve()
+    if not any(resolved.is_relative_to(r) for r in allowed):
+        raise HTTPException(status_code=400, detail="path outside workspace")
+    return resolved
 
 
 def _fs_root_for(agent: Agent, path: Path) -> Path:
@@ -1295,11 +1305,11 @@ def _fs_read_text(filepath: Path) -> str:
     """Read a text file for the file manager; binary and oversized files are refused."""
     if not filepath.is_file():
         raise HTTPException(status_code=404, detail="file not found")
+    if filepath.stat().st_size > MAX_FILE_SIZE:
+        raise HTTPException(status_code=413, detail="file too large (use the agent's read tool for paging)")
     raw = filepath.read_bytes()
     if b"\x00" in raw:
         raise HTTPException(status_code=400, detail="binary file")
-    if len(raw) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="file too large (use the agent's read tool for paging)")
     return raw.decode("utf-8", errors="replace")
 
 
@@ -1354,9 +1364,9 @@ async def fs_image(name: str, path: str):
         raise HTTPException(status_code=400, detail="not an image file")
     if not filepath.is_file():
         raise HTTPException(status_code=404, detail="file not found")
-    raw = filepath.read_bytes()
-    if len(raw) > MAX_IMAGE_SIZE:
+    if filepath.stat().st_size > MAX_IMAGE_SIZE:
         raise HTTPException(status_code=413, detail="image too large")
+    raw = filepath.read_bytes()
     headers = {}
     if ext == ".svg":
         headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
@@ -1447,6 +1457,8 @@ async def get_tmp_image(name: str, filepath: str):
         raise HTTPException(400, "not an image")
     if not target.is_file():
         raise HTTPException(404, "image not found")
+    if target.stat().st_size > MAX_IMAGE_SIZE:
+        raise HTTPException(413, "image too large")
     return Response(target.read_bytes(), media_type=ext_to_mime(target.suffix))
 
 
