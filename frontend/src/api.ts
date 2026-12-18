@@ -461,6 +461,14 @@ export function getFileDiff(id: string, path: string, base: string): Promise<FsD
   )
 }
 
+// URL of a picture served for the file manager's image view. Used directly as
+// an <img> src: the auth cookie rides along, and `v` busts the (no-store)
+// response whenever the file changed on disk.
+export function fileImageUrl(id: string, path: string, v: number): string {
+  const params = new URLSearchParams({ path, v: String(v) })
+  return `/api/sessions/${encode(id)}/fs/image?${params}`
+}
+
 export function saveFile(id: string, path: string, content: string): Promise<{ ok: boolean }> {
   return fsRequest(`/api/sessions/${encode(id)}/fs/file`, {
     method: 'PUT',

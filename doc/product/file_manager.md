@@ -17,7 +17,8 @@
 * sidebar 中 session 列表与下方面板（会话信息 + 文件树）之间有一条**可上下拖拽的分划线**，调整两部分高度。拖动基于 pointer 事件，鼠标与触屏都能拖（分划线 `touch-action: none`，触屏拖动时不会顺手滚动列表；触屏上分划线加粗到 14px 方便按住，`:hover` 高亮只在支持悬停的设备生效）。
 * sidebar **宽度**可通过其右边缘的竖向分划线拖动调整（200px 到视口 40%），持久化到 localStorage；窄屏（≤768px）下 sidebar 仍是隐藏的抽屉，不显示宽度分划线。
 * 切换会话时自动关闭文件视图回到对话，文件树随之重建。
-* 文件视图布局：顶栏（Back、文件路径、base 分支下拉（仅 diff 模式）、View/Diff/Edit 切换（segmented tabs）、Save/Cancel 按钮）+ 内容区（只读高亮视图、`DiffView`、编辑 textarea 或 markdown 预览）。
+* 文件视图布局：顶栏（Back、文件路径、base 分支下拉（仅 diff 模式）、View/Diff/Edit 切换（segmented tabs）、Save/Cancel 按钮）+ 内容区（只读高亮视图、图片视图、`DiffView`、编辑 textarea 或 markdown 预览）。
+* **图片查看**：打开浏览器能显示的图片文件（png/jpg/jpeg/gif/webp/bmp/ico/avif/svg）时只在 View 模式显示图片本身——图片文件没有 diff、不可编辑（Diff/Edit tab 禁用），也不走文本接口。内容区顶部是缩放条（缩小 / 当前百分比（点击回到适应窗口）/ 放大），图片初始按窗格宽度等比适配（不放大超过原始尺寸），放大后可拖动平移（鼠标与触屏按住拖动即滚动，容器本身也可滚动）。图片尺寸超过窗格宽度时左右拉得动，滚轮照常滚动。图片被 agent 改写后随 `fsRefreshTick` 重新请求。
 * **Markdown 预览**：打开 `.md` 文件时自动切到 Preview 模式，顶栏出现 Preview tab（可手动切回其它模式），用与模型输出一致的方式渲染整个文件（`renderMarkdown` + MathJax 公式）。MathJax 只作用于预览元素本身，不触碰文件管理器其它 UI 文本（其中的 `$` 会被误判为公式分隔符）；代码块/行内代码中的 `$` 保持字面量（`renderMarkdown` 的 LaTeX 保护跳过代码区域，且 MathJax 原生跳过 `<pre>`/`<code>`）。
 
 ### Markdown 预览测试样例
@@ -107,6 +108,7 @@ grep -E "^def .*\(self\):$" app.py
 |---|---|---|
 | GET | `/api/sessions/{name}/fs/list?path=<dir>` | 列单个目录的内容（懒加载，展开目录时按需请求） |
 | GET | `/api/sessions/{name}/fs/file?path=` | 读文件全文 |
+| GET | `/api/sessions/{name}/fs/image?path=` | 取图片字节（图片查看用） |
 | GET | `/api/sessions/{name}/fs/diff?path=&base=<ref>` | 文件 vs 基线的 diff（`DiffRow[]`，`base` 省略则自动探测） |
 | PUT | `/api/sessions/{name}/fs/file` | 保存文件（body: `{path, content}`） |
 
@@ -145,6 +147,12 @@ grep -E "^def .*\(self\):$" app.py
 * 返回 `{"content": "..."}` 全文。
 * 二进制检测（内容含 NUL 字节）→ 400 "二进制文件"；超过 512 KB → 413 "文件过大"（提示用 agent 的 `read` 工具分页）。
 * 敏感文件被 `resolve_file_path` 拒绝（与 agent 工具行为一致）。
+
+#### `GET /fs/image?path=`
+
+* 直接返回图片字节 + 对应的 `Content-Type`（`ext_to_mime`）。扩展名白名单：`png/jpg/jpeg/gif/webp/bmp/ico/avif/svg`，其它文件 400 "not an image file"；文件不存在 404；超过 20 MB 返回 413。
+* 前端只用 `<img>` 显示（`<img>` 里的 SVG 不执行脚本）；SVG 响应额外带 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`，直接打开该 URL 也不会跑脚本。响应带 `X-Content-Type-Options: nosniff`。
+* 与其它 `/api/*` 一样 `no-store`，前端在 URL 上加 `v=<n>` 参数，文件在磁盘上变化后重新请求。
 
 #### `GET /fs/diff?path=&base=<ref>`
 
@@ -209,6 +217,7 @@ Agent 每个工具执行完毕后，后端判断该工具是否**可能改动工
 | 单目录条目超过 5000 | 截断并提示"目录过大"（`truncated: true`） |
 | 二进制文件 | 拒绝读取/编辑/diff，提示"二进制文件" |
 | 超过 512 KB | 拒绝读取/编辑/diff，提示用 agent 的 `read` 工具分页查看 |
+| 图片文件 | 只在图片视图显示（无 diff、不可编辑）；超过 20 MB 拒绝加载 |
 | 敏感文件（.env 等） | 树中显示但读取/保存被后端拒绝 |
 | working_dir / additional_dirs 之外 | 后端拒绝（不会出现在树中，除非手动构造请求） |
 | `/tmp` 根 | `use_bwrap` 开启时指向 `session_dir/tmp`，关闭时指向宿主 `/tmp`；切换开关后树重建 |
