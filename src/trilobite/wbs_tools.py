@@ -58,8 +58,17 @@ ALIASES = {
     "review": "review",
     "is_review_wi": "review",
     "review_wi": "review",
-    "desc": "desc",
-    "description": "desc",
+    "desc_find": "desc_find",
+    "desc_old": "desc_find",
+    "old_desc": "desc_find",
+    "old_string": "desc_find",
+    "find": "desc_find",
+    "desc_replace": "desc_replace",
+    "desc_new": "desc_replace",
+    "new_desc": "desc_replace",
+    "new_string": "desc_replace",
+    "replace": "desc_replace",
+    "replace_all": "replace_all",
     "project": "project",
     "project_id": "project",
     "depends_on": "depends_on",
@@ -99,9 +108,12 @@ ALIASES = {
     "move_to": "move_to",
     "move": "move_to",
     "new_parent": "move_to",
-    "images": "images",
-    "image": "images",
-    "pics": "images",
+    "images": "append_images",
+    "append_images": "append_images",
+    "attach_images": "append_images",
+    "remove_images": "remove_images",
+    "remove_image": "remove_images",
+    "detach_images": "remove_images",
 }
 
 
@@ -179,7 +191,7 @@ COMMANDS: dict[str, Command] = {
             (
                 "items",
                 "list",
-                "[{name, description?, role?, seq?, lane?, review?, images?, children?}] — "
+                "[{name, description?, role?, seq?, lane?, review?, append_images?, children?}] — "
                 'a leaf without "role" becomes a human task (role "user")',
             ),
         ],
@@ -189,8 +201,8 @@ COMMANDS: dict[str, Command] = {
             "the scheduler is running: a created role item starts as soon as its turn comes",
             "top-level WIs have no seq: they are independent of each other and every one of "
             "them is runnable right away (seq/place/anchor only apply under a parent WI)",
-            "a node's \"images\" lists /tmp image paths (e.g. \"/tmp/images/<file>.png\", the "
-            "path from the message's <image .../> marker); the tool attaches those files to "
+            "a node's \"append_images\" lists /tmp image paths (e.g. \"/tmp/images/<file>.png\", "
+            "the path from the message's <image .../> marker); the tool attaches those files to "
             "the WI description",
             'unless the user said to go ahead, gate the work with a role="user" item '
             '("confirm workitems") that comes first among its siblings — at the top level '
@@ -218,7 +230,7 @@ COMMANDS: dict[str, Command] = {
             '{cmd:"create", args:{items:[\n'
             '   {name:"match the mockup", role:"builder",\n'
             '    description:"fix the layout as in the screenshot",\n'
-            '    images:["/tmp/images/abc123456789.png"]}]}}',
+            '    append_images:["/tmp/images/abc123456789.png"]}]}}',
         ],
     ),
     "update": Command(
@@ -229,7 +241,14 @@ COMMANDS: dict[str, Command] = {
         args=[
             ("wi", "int", "work item to change"),
             ("name", "str", "new name"),
-            ("desc", "str", "new description"),
+            (
+                "desc_find",
+                "str",
+                "exact text in the current description to replace (edit-tool semantics: "
+                "must occur once unless replace_all; not found = description left untouched)",
+            ),
+            ("desc_replace", "str", "text to put in place of desc_find (empty string deletes it)"),
+            ("replace_all", "bool", "replace every occurrence of desc_find (default false)"),
             ("role", "str", "new role (atomic items only)"),
             ("lane", "str", "new lane (empty string clears it back to the role)"),
             (
@@ -246,10 +265,16 @@ COMMANDS: dict[str, Command] = {
                 "WI numbers this one waits for (replaces the list; empty list clears)",
             ),
             (
-                "images",
+                "append_images",
                 "list",
                 "/tmp image paths (e.g. \"/tmp/images/<file>.png\") to attach to the WI "
                 "description — added to the ones already attached",
+            ),
+            (
+                "remove_images",
+                "list",
+                'attached images to detach, each "image N" or the stored file name; also '
+                "drops the matching ![image N](/tmp/<file>) snippet from the description",
             ),
             ("move_to", "int", "re-parent this subtree under another WI"),
             ("place", "str", '"end" (default) | "before" | "after" (with move_to)'),
@@ -259,13 +284,19 @@ COMMANDS: dict[str, Command] = {
         notes=[
             "role/lane/move_to need an ASN item; name, description, seq, project and "
             "review can change at any status",
+            "the description is never overwritten whole: pass desc_find + desc_replace "
+            "(the find text is matched literally, so you need not touch the image snippets)",
+            "append_images adds attachments from /tmp paths; remove_images detaches by "
+            '"image N" or file name',
             "top-level WIs are not ordered: seq only applies to children of a WI",
             "depends_on is a DAG on top of the tree: a WI runs only after every listed WI is closed",
             "a dependency that would close a cycle is rejected",
         ],
         examples=[
             '{cmd:"update", args:{wi:423, name:"coding v2"}}',
-            '{cmd:"update", args:{wi:423, images:["/tmp/images/abc123456789.png"]}}',
+            '{cmd:"update", args:{wi:423, desc_find:"TODO: tests", desc_replace:"tests added"}}',
+            '{cmd:"update", args:{wi:423, append_images:["/tmp/images/abc123456789.png"]}}',
+            '{cmd:"update", args:{wi:423, remove_images:["image 1"]}}',
         ],
     ),
     "cancel": Command(
@@ -373,7 +404,7 @@ def render_command(kind: str, name: str) -> str:
     lines.append("args:")
     if command.args:
         for arg_name, arg_type, desc in command.args:
-            lines.append(f"  {arg_name:<9} {arg_type:<5} {desc}")
+            lines.append(f"  {arg_name:<14} {arg_type:<5} {desc}")
     else:
         lines.append("  (none)")
     if command.positional:
@@ -786,7 +817,7 @@ def _attach_images(
         refs = [refs]
     if not isinstance(refs, list):
         raise WbsError(
-            'Error: "images" must be a list of session image paths like '
+            'Error: "append_images" must be a list of session image paths like '
             '["/tmp/images/<file>.png"].'
         )
     files = [dict(entry) for entry in existing]
@@ -810,9 +841,78 @@ def _attach_images(
     return body, files
 
 
+def _describe_attachments(files: list[dict]) -> str:
+    if not files:
+        return "(none)"
+    return ", ".join(f'{entry.get("name") or "?"} ({entry["filename"]})' for entry in files)
+
+
+def _match_attachment(files: list[dict], ref: Any) -> dict:
+    """Resolve an ``image N`` or file name reference against *files*."""
+    text = str(ref or "").strip()
+    if text.startswith(SCRATCH_ROOT + "/"):
+        text = text[len(SCRATCH_ROOT) + 1 :]
+    lowered = text.lower()
+    for entry in files:
+        name = (entry.get("name") or "").strip().lower()
+        if lowered == entry["filename"].lower() or (name and lowered == name):
+            return entry
+    # A bare number is the image's number ("2" -> "image 2").
+    if re.fullmatch(r"\d+", lowered):
+        wanted = f"image {int(lowered)}"
+        for entry in files:
+            if (entry.get("name") or "").strip().lower() == wanted:
+                return entry
+    raise WbsError(
+        f'Error: no attached image matches "{text}". Attached: '
+        f"{_describe_attachments(files)}."
+    )
+
+
+def _strip_image_snippets(description: str, filenames: list[str]) -> str:
+    """Drop the description lines embedding any of *filenames*.
+
+    The caption is free text (the editor writes ``image N``, the user may have
+    renamed it), so only the ``/tmp/<file>`` path is matched. A snippet that
+    shares its line with other text only takes the snippet out.
+    """
+    names = "|".join(re.escape(name) for name in filenames)
+    if not names:
+        return description or ""
+    snippet = re.compile(rf"!\[[^\]]*\]\(/tmp/(?:{names})\)")
+    kept: list[str] = []
+    for line in (description or "").split("\n"):
+        if snippet.fullmatch(line.strip()):
+            continue
+        kept.append(snippet.sub("", line))
+    return "\n".join(kept).rstrip()
+
+
+def _replace_in_description(
+    description: str, find: str, replace: str, replace_all: bool
+) -> tuple[str, int]:
+    """Edit-tool replacement semantics on a description; returns (text, hits)."""
+    hits = description.count(find)
+    if hits == 0:
+        return description, 0
+    if hits > 1 and not replace_all:
+        raise WbsError(
+            f'Error: desc_find occurs {hits} times in the description; give more '
+            "surrounding text or pass replace_all:true."
+        )
+    if replace_all:
+        return description.replace(find, replace), hits
+    return description.replace(find, replace, 1), 1
+
+
 def _prepare_node(ctx: ToolContext, node: dict) -> dict:
-    """Turn one create-item node's ``images`` paths into stored attachments."""
-    refs = node.get("images")
+    """Turn one create-item node's ``append_images`` paths into attachments."""
+    if "images" in node and "append_images" not in node:
+        raise WbsError(
+            'Error: "images" in a create item was renamed to "append_images" '
+            '(/tmp paths to attach). Example: {name:"…", append_images:["/tmp/images/<file>.png"]}.'
+        )
+    refs = node.pop("append_images", None)
     if refs:
         description = node.get("description", node.get("desc")) or ""
         description, files = _attach_images(ctx, str(description), refs, [])
@@ -996,27 +1096,99 @@ def _update_fields(ctx: ToolContext, command: Command, args: dict[str, Any]) -> 
     wi = parse_wi(args["wi"])
     if args.get("depends_on") is not None:
         store.set_deps(wi, args["depends_on"], author=ctx.author)
-    desc_given = args.get("desc") is not None
-    images: list[dict] | None = None
-    images_added = 0
-    if args.get("images") is not None:
-        existing = store.files_of(wi)
-        description = args.get("desc")
-        if description is None:
-            description = store.must_get(wi).get("description") or ""
-        description, images = _attach_images(
-            ctx, str(description), args["images"], existing
+
+    notes: list[str] = []
+    current_desc: str | None = None
+
+    def description_now() -> str:
+        nonlocal current_desc
+        if current_desc is None:
+            current_desc = store.must_get(wi).get("description") or ""
+        return current_desc
+
+    # The description is never overwritten whole: the caller names the exact
+    # text to swap (edit-tool semantics), so the image snippets already in it
+    # are none of its business.
+    desc: str | None = None
+    desc_find = args.get("desc_find")
+    desc_replace = args.get("desc_replace")
+    if desc_find is not None or desc_replace is not None:
+        if desc_find is None or desc_replace is None:
+            raise WbsError(
+                'Error: changing the description needs both "desc_find" and '
+                '"desc_replace" (desc_replace may be "" to delete). Example: '
+                '{cmd:"update", args:{wi:423, desc_find:"TODO: tests", '
+                'desc_replace:"tests added"}}'
+            )
+        if not isinstance(desc_find, str) or not isinstance(desc_replace, str):
+            raise WbsError('Error: "desc_find" and "desc_replace" must be strings.')
+        if not desc_find:
+            raise WbsError('Error: "desc_find" must not be empty.')
+        body, hits = _replace_in_description(
+            description_now(), desc_find, desc_replace, _flag(args.get("replace_all"))
         )
-        images_added = len(images) - len(existing)
-        if images_added or desc_given:
-            args["desc"] = description
+        if hits:
+            desc = body
+            notes.append("description updated")
+        else:
+            notes.append("desc_find not found, so no text was replaced")
+
+    images: list[dict] | None = None
+    if args.get("remove_images") is not None:
+        refs = args["remove_images"]
+        if isinstance(refs, (str, int)):
+            refs = [refs]
+        if not isinstance(refs, list):
+            raise WbsError(
+                'Error: "remove_images" must be a list of "image N" or file names, e.g. '
+                '["image 1"] or ["abc123456789.png"].'
+            )
+        existing = store.files_of(wi)
+        dropped: list[dict] = []
+        for ref in refs:
+            entry = _match_attachment(existing, ref)
+            if all(e["filename"] != entry["filename"] for e in dropped):
+                dropped.append(entry)
+        if dropped:
+            drop_names = [e["filename"] for e in dropped]
+            images = [e for e in existing if e["filename"] not in set(drop_names)]
+            body = _strip_image_snippets(
+                desc if desc is not None else description_now(), drop_names
+            )
+            if desc is not None or body != description_now():
+                desc = body
+            notes.append(
+                "removed " + ", ".join(e.get("name") or e["filename"] for e in dropped)
+            )
+
+    if args.get("append_images") is not None:
+        refs = args["append_images"]
+        if isinstance(refs, str):
+            refs = [refs]
+        if not isinstance(refs, list):
+            raise WbsError(
+                'Error: "append_images" must be a list of session image paths like '
+                '["/tmp/images/<file>.png"].'
+            )
+        if refs:
+            existing = images if images is not None else store.files_of(wi)
+            body = desc if desc is not None else description_now()
+            body, updated = _attach_images(ctx, body, refs, existing)
+            added = len(updated) - len(existing)
+            if added:
+                images = updated
+                desc = body
+                notes.append(f"attached {added} image(s)")
+            else:
+                notes.append("images already attached")
+
     lane = args.get("lane", "keep")
     if isinstance(lane, str) and lane.strip() == "" and "lane" in args:
         lane = None
     result = store.update_item(
         wi,
         name=args.get("name"),
-        description=args.get("desc"),
+        description=desc,
         role=args.get("role", "keep") if "role" in args else "keep",
         lane=lane,
         seq=args.get("seq"),
@@ -1032,15 +1204,12 @@ def _update_fields(ctx: ToolContext, command: Command, args: dict[str, Any]) -> 
     if result.get("dry_run"):
         return {"result": f"Dry run (nothing written): {format_wi(wi)} → {result['updates']}"}
     updates = dict(result["updates"])
-    if images_added and not desc_given:
-        # The description only changed because the snippets were appended.
-        updates.pop("description", None)
+    # Description edits (and the snippets riding along with image changes) are
+    # reported in `notes` -- echoing the whole text back would drown them.
+    updates.pop("description", None)
     changes = ", ".join(f"{key}={value!r}" for key, value in updates.items())
-    if images_added:
-        changes = (changes + ", " if changes else "") + f"attached {images_added} image(s)"
-    elif images is not None:
-        changes = (changes + ", " if changes else "") + "images already attached"
-    text = f"Updated {format_wi(wi)}: {changes or 'no change'}."
+    parts = [part for part in [changes, *notes] if part]
+    text = f"Updated {format_wi(wi)}: {', '.join(parts) or 'no change'}."
     if result.get("renumbered"):
         text += " Siblings renumbered."
     return {"result": text}
