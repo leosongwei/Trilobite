@@ -5,6 +5,9 @@
         <span class="tree-arrow ms ms-expand" :class="{ open: node.expanded }"></span>
         <span class="tree-icon ms ms-folder"></span>
         <span class="tree-name" :title="node.title">{{ node.name }}</span>
+        <!-- Folders whose subtree has changes are marked modified, never added:
+             the folder itself existed, something inside it changed. -->
+        <span v-if="node.changed" class="tree-badge modified" title="modified">M</span>
       </div>
       <div v-if="node.expanded" class="tree-children">
         <div v-if="node.loading" class="tree-hint">loading&#8230;</div>
@@ -127,7 +130,7 @@ function makeNode(path: string, name: string, title?: string): DirNode {
   }
 }
 
-async function loadNode(node: DirNode, recursive = false) {
+async function loadNode(node: DirNode, recursive = false, isRoot = false) {
   node.loading = true
   node.error = null
   try {
@@ -150,6 +153,12 @@ async function loadNode(node: DirNode, recursive = false) {
         sub.changed = e.status != null && e.status !== 'clean'
         return sub
       })
+    // Workspace roots have no parent listing to stamp their status on them:
+    // derive it from the listing itself (a changed direct child means the
+    // folder has changes somewhere in its subtree).
+    if (isRoot && node.isGit) {
+      node.changed = listing.entries.some((e) => e.status != null && e.status !== 'clean')
+    }
     node.loaded = true
     emit('root-info', {
       path: node.path,
@@ -177,9 +186,9 @@ watch(
   () => reloadAll(rootNodes.value),
 )
 
-function reloadAll(nodes: DirNode[]) {
+function reloadAll(nodes: DirNode[], isRoot = true) {
   for (const n of nodes) {
-    if (n.loaded) loadNode(n, true)
+    if (n.loaded) loadNode(n, true, isRoot)
   }
 }
 
@@ -196,7 +205,7 @@ function openFile(node: DirNode, f: FsEntry) {
 // new files show up. Returns the root info for the path's workspace root.
 function reloadDir(path: string) {
   const node = findNode(path, rootNodes.value)
-  if (node && node.loaded) loadNode(node)
+  if (node && node.loaded) loadNode(node, false, rootNodes.value.includes(node))
 }
 
 function findNode(path: string, nodes: DirNode[]): DirNode | null {
@@ -221,7 +230,7 @@ watch(
     roots.forEach((r, i) => {
       if (r.collapsed) return
       rootNodes.value[i].expanded = true
-      loadNode(rootNodes.value[i])
+      loadNode(rootNodes.value[i], false, true)
     })
   },
   { immediate: true },
@@ -287,7 +296,8 @@ defineExpose({
   color: var(--text);
 }
 /* Diff mode: entries with changes vs the base branch get a yellow name;
-   directories whose subtree contains a change are marked the same way. */
+   directories whose subtree contains a change are marked the same way (with
+   an [M] badge — a folder is never "added" just because it gained files). */
 .tree-row.changed .tree-name {
   color: var(--amber);
 }

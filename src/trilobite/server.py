@@ -89,6 +89,16 @@ wbs_health: dict = {"status": "ok", "detail": "", "at": 0.0}
 #: are refused and the agent's read tool (paged) is the suggested fallback.
 MAX_FILE_SIZE = 512 * 1024
 
+#: Extensions the file manager's image view renders: every picture format a
+#: browser displays natively, SVG included.
+IMAGE_EXTS = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif", ".svg",
+})
+
+#: Max size of an image the file manager will serve (bytes). Pictures are
+#: legitimately bigger than the text files MAX_FILE_SIZE caps.
+MAX_IMAGE_SIZE = 20 * 1024 * 1024
+
 # ── token auth ──────────────────────────────────────────────────────────────
 # The web server is guarded by an access token (like Jupyter Notebook). The
 # token is generated on first start and persisted to the config dir
@@ -1327,6 +1337,31 @@ async def fs_read(name: str, path: str):
     agent = _get_or_create_agent(name)
     filepath = _fs_resolve(agent, path)
     return {"path": str(filepath), "content": _fs_read_text(filepath)}
+
+
+@app.get("/api/sessions/{name}/fs/image")
+async def fs_image(name: str, path: str):
+    """Serve a picture for the file manager's image view.
+
+    Any format the browser renders is served as-is (SVG included); the frontend
+    always displays it through an ``<img>``, where scripts never run, and SVG
+    responses additionally carry a sandboxing CSP for a directly opened URL.
+    """
+    agent = _get_or_create_agent(name)
+    filepath = _fs_resolve(agent, path)
+    ext = filepath.suffix.lower()
+    if ext not in IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail="not an image file")
+    if not filepath.is_file():
+        raise HTTPException(status_code=404, detail="file not found")
+    raw = filepath.read_bytes()
+    if len(raw) > MAX_IMAGE_SIZE:
+        raise HTTPException(status_code=413, detail="image too large")
+    headers = {}
+    if ext == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    headers["X-Content-Type-Options"] = "nosniff"
+    return Response(raw, media_type=ext_to_mime(ext), headers=headers)
 
 
 @app.get("/api/sessions/{name}/fs/diff")

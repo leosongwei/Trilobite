@@ -153,10 +153,11 @@ def list_dir(root: Path, relpath: str = "", base: str | None = None) -> dict[str
     (e.g. ``.venv``, ``node_modules``) never appear; change status comes from
     ``git status --porcelain``. When ``base`` is given, the status reflects
     the working tree vs that branch instead (``git diff --name-status``) --
-    used by the file manager's diff mode; directories whose subtree contains
-    any changed file are themselves marked. Outside git we fall back to
-    ``os.listdir`` with noise-directory pruning and every file is marked
-    ``untracked``.
+    used by the file manager's diff mode. Directories are marked ``modified``
+    whenever their subtree contains any change (tracked or untracked, at any
+    depth): a folder that merely gained a file counts as modified, not added.
+    Outside git we fall back to ``os.listdir`` with noise-directory pruning
+    and every file is marked ``untracked``.
     """
     if is_git_repo(root):
         return _list_dir_git(root, relpath, base)
@@ -192,9 +193,12 @@ def _list_dir_git(root: Path, relpath: str, base: str | None) -> dict[str, Any]:
         entries.setdefault(name, {"name": name, "is_dir": len(parts) > 1})
 
     # Change status per direct child (also surfaces deleted files, which are
-    # absent from ls-files when the deletion is staged).
+    # absent from ls-files when the deletion is staged). ``-uall`` lists
+    # untracked files individually instead of collapsing them to their
+    # directory, so nested changes reach every ancestor folder.
     status_map: dict[str, str] = {}
-    proc = _git(root, "status", "--porcelain", "-z", "--no-renames", "--", dirpath)
+    dirty_dirs: set[str] = set()
+    proc = _git(root, "status", "--porcelain", "-z", "--no-renames", "-uall", "--", dirpath)
     recs = proc.stdout.split("\0")
     for rec in recs:
         if len(rec) < 4:
@@ -204,6 +208,7 @@ def _list_dir_git(root: Path, relpath: str, base: str | None) -> dict[str, Any]:
             continue
         rest = path[len(prefix):]
         if "/" in rest:
+            dirty_dirs.add(rest.split("/", 1)[0])
             entries.setdefault(rest.split("/", 1)[0], {"name": rest.split("/", 1)[0], "is_dir": True})
         elif rest:
             entries.setdefault(rest, {"name": rest, "is_dir": False})
@@ -233,8 +238,13 @@ def _list_dir_git(root: Path, relpath: str, base: str | None) -> dict[str, Any]:
                     entries.setdefault(rest, {"name": rest, "is_dir": False})
                     base_status[rest] = _diff_status(xy)
             for f in untracked:
-                if f.startswith(prefix) and "/" not in f[len(prefix):]:
-                    base_status[f[len(prefix):]] = "added"
+                if not f.startswith(prefix):
+                    continue
+                rest = f[len(prefix):]
+                if "/" in rest:
+                    changed_dirs.add(rest.split("/", 1)[0])
+                elif rest:
+                    base_status[rest] = "added"
         for name, entry in entries.items():
             if entry["is_dir"]:
                 entry["status"] = "modified" if name in changed_dirs else "clean"
@@ -251,6 +261,7 @@ def _list_dir_git(root: Path, relpath: str, base: str | None) -> dict[str, Any]:
 
     for name, entry in entries.items():
         if entry["is_dir"]:
+            entry["status"] = "modified" if name in dirty_dirs else "clean"
             continue
         p = root / relpath / name
         try:

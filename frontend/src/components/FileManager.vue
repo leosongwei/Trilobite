@@ -19,8 +19,8 @@
         </template>
         <div class="fm-tabs">
           <button :class="{ active: view === 'view' }" @click="switchView('view')">View</button>
-          <button :class="{ active: view === 'diff' }" :disabled="!rootIsGit || deleted" @click="switchView('diff')">Diff</button>
-          <button :class="{ active: view === 'edit' }" :disabled="deleted" @click="switchView('edit')">Edit</button>
+          <button :class="{ active: view === 'diff' }" :disabled="!rootIsGit || deleted || isImage" @click="switchView('diff')">Diff</button>
+          <button :class="{ active: view === 'edit' }" :disabled="deleted || isImage" @click="switchView('edit')">Edit</button>
           <button v-if="isMarkdown" :class="{ active: view === 'preview' }" :disabled="deleted" @click="switchView('preview')">Preview</button>
         </div>
         <template v-if="view === 'edit' && selectedFile && !deleted">
@@ -37,7 +37,33 @@
           <div class="fm-empty">文件已删除，无法查看</div>
         </template>
         <template v-else-if="view === 'view'">
-          <div v-if="loading" class="fm-empty">loading&#8230;</div>
+          <div v-if="isImage" class="fm-image">
+            <div class="fm-image-tools">
+              <button title="缩小" @click="zoomBy(1 / 1.25)">&minus;</button>
+              <button class="fm-image-zoom" title="适应窗口" @click="zoomFit">{{ zoomPercent }}</button>
+              <button title="放大" @click="zoomBy(1.25)">+</button>
+            </div>
+            <div
+              ref="imagePanEl"
+              class="fm-image-pan"
+              :class="{ panning: panning }"
+              @pointerdown="panStart"
+              @pointermove="panMove"
+              @pointerup="panEnd"
+              @pointercancel="panEnd"
+            >
+              <img
+                ref="imageEl"
+                :src="imageSrc"
+                :style="{ width: imageWidth }"
+                alt=""
+                draggable="false"
+                @load="onImageLoad"
+                @error="onImageError"
+              />
+            </div>
+          </div>
+          <div v-else-if="loading" class="fm-empty">loading&#8230;</div>
           <pre v-else class="fm-code"><code v-html="highlighted"></code></pre>
         </template>
         <template v-else-if="view === 'diff'">
@@ -67,7 +93,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import hljs from 'highlight.js'
-import { getFileContent, getFileDiff, saveFile } from '../api'
+import { fileImageUrl, getFileContent, getFileDiff, saveFile } from '../api'
 import { useStore } from '../store'
 import type { DiffRow } from '../types'
 import DiffView from './DiffView.vue'
@@ -136,6 +162,84 @@ const renderedPreview = computed(() => renderMarkdown(content.value))
 function typesetPreview() {
   if (view.value !== 'preview' || !previewRef.value) return
   void typesetMath(previewRef.value)
+}
+
+// ── image view ──
+
+// Every picture format a browser renders natively (same set the backend's
+// /fs/image endpoint serves). Image files are picture-only: no diff, no edit.
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg'])
+const isImage = computed(() => {
+  const name = (selectedFile.value?.name ?? '').toLowerCase()
+  return IMAGE_EXTS.has(name.split('.').pop() ?? '')
+})
+
+const imageEl = ref<HTMLImageElement | null>(null)
+const imagePanEl = ref<HTMLElement | null>(null)
+// Size of the bitmap itself; the rendered width is natural width × zoom.
+const imageNatural = ref({ w: 0, h: 0 })
+const imageZoom = ref(1)
+// Bumped to re-request the picture when the file changed on disk.
+const imageVersion = ref(0)
+const panning = ref(false)
+
+const imageSrc = computed(() => {
+  const f = selectedFile.value
+  return f ? fileImageUrl(props.sessionId, f.path, imageVersion.value) : ''
+})
+const imageWidth = computed(() =>
+  imageNatural.value.w ? `${Math.round(imageNatural.value.w * imageZoom.value)}px` : 'auto',
+)
+const zoomPercent = computed(() => `${Math.round(imageZoom.value * 100)}%`)
+
+// Start fitted to the viewport width (never upscaled) so a big screenshot is
+// visible at once; the zoom buttons scale relative to the natural size.
+function zoomFit() {
+  const el = imageEl.value
+  const box = imagePanEl.value
+  const fit = el && box && el.naturalWidth ? box.clientWidth / el.naturalWidth : 1
+  imageZoom.value = Math.min(1, fit) || 1
+}
+
+function zoomBy(factor: number) {
+  imageZoom.value = Math.min(16, Math.max(0.05, imageZoom.value * factor))
+}
+
+function onImageLoad() {
+  const el = imageEl.value
+  if (!el) return
+  imageNatural.value = { w: el.naturalWidth, h: el.naturalHeight }
+  error.value = ''
+  zoomFit()
+}
+
+function onImageError() {
+  error.value = '图片无法显示'
+}
+
+// Drag to pan: the pan box scrolls natively, dragging moves it like a map.
+let panFrom: { x: number; y: number; left: number; top: number } | null = null
+
+function panStart(e: PointerEvent) {
+  const box = imagePanEl.value
+  if (!box || e.button !== 0) return
+  panFrom = { x: e.clientX, y: e.clientY, left: box.scrollLeft, top: box.scrollTop }
+  panning.value = true
+  box.setPointerCapture(e.pointerId)
+}
+
+function panMove(e: PointerEvent) {
+  const box = imagePanEl.value
+  if (!box || !panFrom) return
+  box.scrollLeft = panFrom.left - (e.clientX - panFrom.x)
+  box.scrollTop = panFrom.top - (e.clientY - panFrom.y)
+}
+
+function panEnd(e: PointerEvent) {
+  if (!panFrom) return
+  panFrom = null
+  panning.value = false
+  imagePanEl.value?.releasePointerCapture(e.pointerId)
 }
 
 // Open whatever file the sidebar tree hands over; switching files keeps the
@@ -216,6 +320,15 @@ async function openFile(f: OpenFilePayload) {
     if (view.value !== 'view') view.value = 'view'
     return
   }
+  if (isImage.value) {
+    // Pictures are shown in the image view only: the text endpoints would
+    // refuse them anyway. The <img> load handler fits the picture to the pane.
+    view.value = 'view'
+    imageNatural.value = { w: 0, h: 0 }
+    imageZoom.value = 1
+    imageVersion.value++
+    return
+  }
   // Markdown files always land on preview; any other file keeps the current
   // view mode and only falls back to plain view when it cannot support it.
   if (isMarkdown.value) view.value = 'preview'
@@ -253,6 +366,8 @@ async function loadContent(path: string, quiet = false) {
 
 function switchView(v: 'view' | 'diff' | 'edit' | 'preview') {
   if (v === view.value) return
+  // A picture has nothing to diff or edit.
+  if (isImage.value && v !== 'view') return
   if (view.value === 'edit' && dirty.value && !confirm('放弃未保存的修改？')) return
   view.value = v
   if (v === 'edit') {
@@ -305,6 +420,10 @@ async function reloadOpenFile() {
   const f = selectedFile.value
   if (!f || f.status === 'deleted') return
   if (view.value === 'edit' && dirty.value) return
+  if (isImage.value) {
+    imageVersion.value++
+    return
+  }
   const tasks: Promise<void>[] = [loadContent(f.path, true)]
   if (view.value === 'diff') tasks.push(loadDiff(true))
   await Promise.all(tasks)
@@ -513,6 +632,57 @@ function tryClose() {
 .fm-preview {
   padding: 12px 16px;
   font-size: 14px;
+}
+.fm-image {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.fm-image-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.fm-image-tools button {
+  background: var(--bg-widget);
+  color: var(--text);
+  border: none;
+  border-radius: 3px;
+  padding: 3px 9px;
+  cursor: pointer;
+  font-size: 12px;
+  font-family: inherit;
+  min-width: 26px;
+}
+.fm-image-tools button:hover {
+  background: var(--bg-widget-hover);
+}
+.fm-image-zoom {
+  min-width: 56px;
+  font-variant-numeric: tabular-nums;
+}
+.fm-image-pan {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.fm-image-pan.panning {
+  cursor: grabbing;
+}
+.fm-image-pan img {
+  display: block;
+  margin: 0 auto;
+  height: auto;
+  max-width: none;
 }
 .fm-editor {
   width: 100%;
