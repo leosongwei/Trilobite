@@ -92,7 +92,7 @@ grep -E "^def .*\(self\):$" app.py
 * `is_git_repo(root)` → bool（`git rev-parse --is-inside-work-tree`）
 * `nearest_git_root(path, top)` → 从 `path` 向上到 `top` 之间**最近的带 `.git` 条目的目录**（clone 是 `.git` 目录，linked worktree 是 `.git` 文件），没有则返回 `top`
 * `list_dir(root, relpath)` → 单个目录的条目清单 + git 状态：
-  * git 仓库：`git ls-files -z -- <dir>` 取 tracked 文件 + `git ls-files -z -o --exclude-standard -- <dir>` 取未跟踪非忽略文件（被 .gitignore 忽略的目录如 `.venv`/`node_modules` 天然不出现；`-z` 保证中文等非 ASCII 路径不被转义），再配合 `git status --porcelain -z -- <dir>` 标记 `modified/added/deleted/untracked`，其余为 `clean`
+  * git 仓库：`git ls-files -z -- <dir>` 取 tracked 文件 + `git ls-files -z -o --exclude-standard -- <dir>` 取未跟踪非忽略文件（被 .gitignore 忽略的目录如 `.venv`/`node_modules` 天然不出现；`-z` 保证中文等非 ASCII 路径不被转义），再配合 `git status --porcelain -z -uall -- <dir>` 标记 `modified/added/deleted/untracked`，其余为 `clean`；目录条目的状态由子树汇总——子树任意深度有改动就标 `modified`（含未跟踪文件，所以新增文件也会让各级上级文件夹涂色）
   * 非 git 仓库：`os.listdir`（复用 `file_ops.NOISE_DIRS` 剪枝噪音目录），全部标记 `untracked`
 * `list_branches(root)` → 分支名列表 + 当前分支（`git for-each-ref refs/heads` + `git symbolic-ref --short HEAD`）
 * `ref_exists(root, ref)` → 该 ref 是否解析为提交（分支、tag、`origin/main`、`HEAD` 均可）
@@ -127,7 +127,7 @@ grep -E "^def .*\(self\):$" app.py
   "branches": ["main", "feat/file-manager"],
   "base": "main",
   "entries": [
-    { "name": "src", "is_dir": true },
+    { "name": "src", "is_dir": true, "status": "modified" },
     { "name": "main.py", "is_dir": false, "size": 1024, "mtime": 1710000000, "status": "modified" }
   ],
   "truncated": false
@@ -137,7 +137,7 @@ grep -E "^def .*\(self\):$" app.py
 * `path` 是绝对目录路径，根为 working_dir 或某个 additional_dir（文件树初始只请求各根，展开子目录时再请求该目录）。
 * `base` 是本次 `status` 实际对比的基线 ref：请求里带的 `base` 仍能解析就用它，否则（缺省/已失效）回落到 `default_diff_base`；非 git 或仓库无提交时为 `""`。前端据此校准分支下拉框的选中项。
 * `entries` 是**该目录的直接子项**（含子目录与文件），不递归——避免一次性拉全量文件树（`.venv`/`node_modules` 等大目录不会在未展开时传输，且 git 仓库中被 ignore 的目录直接不出现）。
-* `status`：`clean | modified | added | deleted | untracked`（deleted 仅 git 仓库中出现，前端灰色显示，点击提示文件已删除）。
+* `status`：`clean | modified | added | deleted | untracked`（deleted 仅 git 仓库中出现，前端灰色显示，点击提示文件已删除）。**目录的 status 只看子树**：子树中任意深度有改动（已跟踪或未跟踪）即为 `modified`，否则 `clean`——文件夹里新增文件时它仍是 `modified` 而非 `added`（文件夹本身早就存在）。
 * 单目录条目数超过 5000 时截断并置 `truncated: true`（提示目录过大），防止意外卡死前端。
 
 #### `GET /fs/file?path=`
@@ -168,7 +168,7 @@ grep -E "^def .*\(self\):$" app.py
 ### 新组件
 
 * `FileManager.vue` — main 区域的**文件内容视图**（无自己的树）：顶栏（返回对话、base 分支下拉、查看/Diff/编辑 tabs、保存/取消）+ 内容区（highlight.js 只读高亮 / `DiffView` / textarea 编辑）。打开的文件由 props 从 sidebar 树传入；切换文件保持当前视图模式，diff 模式打开文件时预加载内容。保存后 emit `file-saved` 通知 sidebar 刷新树；agent 改文件时跟随 `fsRefreshTick` 自动重载当前文件（见「刷新时机」）。数据用组件内 ref 管理，**不进全局 store**。
-* `FileTree.vue` — 递归渲染目录树：**懒加载**（展开目录时请求该目录内容并缓存，已加载目录内容缓存在组件内避免重复请求）、文件按 git 状态显示徽章（M/A/[U]/D）并按状态高亮文件名（modified 黄、added 绿、untracked 蓝、deleted 红删除线）、**diff 模式**（props `base`）下相对所选分支有改动的文件按同样规则着色（目录标黄，递归标记，未展开也能看到）；`roots` 变化（切 session/增删目录）时重建。刷新时机见下文。
+* `FileTree.vue` — 递归渲染目录树：**懒加载**（展开目录时请求该目录内容并缓存，已加载目录内容缓存在组件内避免重复请求）、文件按 git 状态显示徽章（M/A/[U]/D）并按状态高亮文件名（modified 黄、added 绿、untracked 蓝、deleted 红删除线）、**diff 模式**（props `base`）下相对所选分支有改动的文件按同样规则着色；目录子树中有改动时目录标黄并显示 `M` 徽章（未展开也能看到，各级上级文件夹连带标记，从不显示 `A`），工作区根目录同样按其条目状态着色；`roots` 变化（切 session/增删目录）时重建。刷新时机见下文。
 * diff 复用现有 `DiffView.vue`（props `rows: DiffRow[]`，含 split/unified 响应式切换）。
 * 编辑模式：原生 textarea（全文件、等宽字体），Ctrl+S 保存、Esc 取消，未保存切换文件/视图时确认提示；保存成功后刷新 sidebar 树并回到查看模式。
 * 查看模式：只读渲染 + highlight.js 高亮（语言按扩展名推断；未识别语言回落为纯文本）。
