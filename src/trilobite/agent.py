@@ -7,32 +7,23 @@ import os
 import platform
 import subprocess
 import time
-import uuid
-from dataclasses import dataclass, field
 from pathlib import Path
 
-import httpx
-from typing import Any
+from abc import ABC, abstractmethod
+from typing import Any, ClassVar
 
+from src.trilobite.agent_sleep import SleepController
+from src.trilobite.agent_state import SessionState
+from src.trilobite.agent_tools import ToolRunner
 from src.trilobite.broker import StreamBroker
 from src.trilobite.compaction import should_compact, build_compact_prompt
-from src.trilobite.config import (
-    DEFAULT_MAX_CONTEXT_TOKENS,
-    DEFAULT_MAX_TOKENS,
-    get_default_model_name,
-    get_model,
-    resolve_model_name,
-)
-from src.trilobite.file_access import normalize_dir, normalize_dirs
 from src.trilobite.history import MessageList, TurnsView
-from src.trilobite.jsonio import write_json_atomic
-from src.trilobite.projects import get_project, project_additional_dirs
+from src.trilobite.model_client import ModelClient
 from src.trilobite.messages import (
     CompactMarker,
     Image,
     ModelMessage,
     SystemMessage,
-    ToolCall,
     ToolResult,
     UserMessage,
 )
@@ -40,31 +31,11 @@ from src.trilobite.prompts import (
     IMAGE_READ_PROMPT,
     IMAGE_REPLY_PROMPT,
     IMAGE_SCRATCH_PROMPT,
-    SYSTEM_PROMPT,
-    WBS_TOOLS_PROMPT,
-    subagent_system_prompt,
-    wbs_system_prompt,
 )
-from src.trilobite.permission import (
-    AgentPermission,
-    ExploreSubagentPermission,
-    GeneralSubagentPermission,
-    WbsAgentPermission,
-    PrimaryPermission,
-)
-from src.trilobite.sandbox import session_tmp_dir
+from src.trilobite.permission import AgentPermission
 from src.trilobite.skills import discover_skills, format_skill_listing
-from src.trilobite.timer import (
-    SLEEP_ABORTED,
-    SLEEP_CANCELLED,
-    SLEEP_INTERRUPTED,
-    SLEEP_SUPERSEDED,
-    SLEEP_WOKE,
-    parse_sleep_until,
-    sleep_result_text,
-)
 from src.trilobite.tools.bash import kill_process_group, truncate_output
-from src.trilobite.tool_call import NON_WRITING_TOOLS, execute_tool, validate_task_specs
+from src.trilobite.virtual_tools import VirtualTool
 
 _CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -80,247 +51,47 @@ def _generate_session_id() -> str:
     return f"ses_{time_hex}{rand}"
 
 
-def _task_param_error(msg: str) -> str:
-    """Format a task tool parameter error echoed back to the model."""
-    return f"Error: invalid task parameters -- {msg}"
+class Agent(ABC):
+    """One agent session: history, model endpoint, run loop, tool execution.
 
+    The base class owns everything a session needs regardless of its kind --
+    session directory and identity, model client, history and compaction
+    state, the stream broker, the run loop and its cancellation paths, the
+    tool runner and the sleep controller. What differs between session kinds
+    is declared by the subclasses (:mod:`agent_primary`, :mod:`agent_wbs`,
+    :mod:`agent_subagent`) through class attributes and the two abstract
+    hooks below, so the run loop never branches on "what kind of session am
+    I": it asks the object.
 
-# ── thin SSE-chunk wrappers (mirror OpenAI SDK shapes) ──────────────────────
+    Class attributes a subclass sets:
 
-@dataclass
-class _Function:
-    name: str = ""
-    arguments: str = ""
-
-@dataclass
-class _ToolCall:
-    index: int = 0
-    id: str = ""
-    function: _Function = field(default_factory=_Function)
-
-@dataclass
-class _Delta:
-    content: str | None = None
-    reasoning_content: str | None = None
-    tool_calls: list[_ToolCall] | None = None
-
-@dataclass
-class _Choice:
-    delta: _Delta = field(default_factory=_Delta)
-    finish_reason: str | None = None
-
-@dataclass
-class _Usage:
-    total_tokens: int = 0
-
-@dataclass
-class _StreamChunk:
-    choices: list[_Choice] = field(default_factory=list)
-    usage: _Usage | None = None
-
-
-class _StreamAttemptError(Exception):
-    """A chat-completion stream attempt failed.
-
-    Unified failure signal for every kind of bad stream: any HTTP error
-    (status or transport), a premature disconnect (stream ended without a
-    ``[DONE]`` marker and without a finish reason), and completions whose
-    output contradicts the ``finish_reason`` declaration (half-baked tool
-    calls, stop without content, truncated or empty output). The turn's
-    partial output is discarded and the identical request is retried; the
-    exception only surfaces after all attempts are exhausted.
-
-    ``retryable=False`` marks failures that are deterministic and therefore
-    not worth re-issuing: a ``length`` truncation replays identically (same
-    request, same ``max_tokens`` budget, same thinking length), so the turn
-    fails immediately instead of burning the retry budget.
+    * ``KIND`` -- the string the frontend routes on (``main``/``wbs``/
+      ``subagent``);
+    * ``USES_QUOTA`` -- whether the session counts against the global
+      auto-session gate (:class:`~src.trilobite.concurrency.AutoSessionLimiter`);
+    * ``WBS_TOOL_KIND`` -- the ``wbs`` tool's view of this session
+      (``main`` may create/restructure work items, ``wbs`` may only close its
+      own).
     """
 
-    def __init__(self, reason: str, *, retryable: bool = True):
-        super().__init__(reason)
-        self.retryable = retryable
+    #: session kind for the frontend (see ``attach_subscriber`` snapshot).
+    KIND: ClassVar[str] = "main"
+    #: whether this session counts against the auto-session quota gate.
+    USES_QUOTA: ClassVar[bool] = False
+    #: the ``wbs`` tool's view of this session (``main`` or ``wbs``).
+    WBS_TOOL_KIND: ClassVar[str] = "main"
 
-    @property
-    def status_code(self) -> int | None:
-        cause = self.__cause__
-        if isinstance(cause, httpx.HTTPStatusError):
-            return cause.response.status_code
-        return None
+    # Session-kind facts a subclass fills in; the defaults describe a plain
+    # primary session so ``getattr``-free reads are safe everywhere.
+    subagent_type: str | None = None
+    description: str = ""
+    wbs_role: str | None = None
+    wbs_lane: str | None = None
+    wbs_owner_wi: int | None = None
+    wbs_current_wi: int | None = None
+    #: the subagent spawner, set by :class:`PrimaryAgent`.
+    spawner: Any = None
 
-    @property
-    def body(self) -> dict | None:
-        cause = self.__cause__
-        if isinstance(cause, httpx.HTTPStatusError):
-            try:
-                return cause.response.json()
-            except Exception:
-                return None
-        return None
-
-
-# Provider error → short banner label (shown in the retry status event).
-_STREAM_ERROR_LABELS = {
-    httpx.ConnectError: "connection failed",
-    httpx.ConnectTimeout: "connect timed out",
-    httpx.ReadTimeout: "read timed out",
-    httpx.WriteTimeout: "write timed out",
-    httpx.ReadError: "connection interrupted",
-    httpx.RemoteProtocolError: "connection interrupted",
-    httpx.LocalProtocolError: "protocol error",
-    httpx.DecodingError: "decode failed",
-    httpx.PoolTimeout: "pool timeout",
-}
-
-
-def _stream_error_label(err: Exception) -> str:
-    """Short human-readable label for a stream transport error."""
-    return _STREAM_ERROR_LABELS.get(type(err), type(err).__name__)
-
-
-# ── httpx-based OpenAI-compatible streaming chat completions ────────────────
-
-def _build_request_headers(
-    api_key: str,
-    *,
-    pretend_to_be_opencode: bool = True,
-    stream: bool = False,
-) -> dict:
-    """Build request headers for an OpenAI-compatible chat completion.
-
-    When ``pretend_to_be_opencode`` is false we use a minimal standard header
-    set.  An empty ``api_key`` omits the ``Authorization`` header entirely,
-    which is needed for local servers (e.g. llama.cpp) that do not expect a
-    ``Bearer`` token.
-    """
-    headers: dict[str, str] = {
-        "Content-Type": "application/json",
-    }
-    if stream:
-        headers["Accept"] = "text/event-stream"
-    # In opencode mode we always send Authorization (even with an empty key)
-    # for backwards compatibility.  In plain mode we only send it when a key
-    # is configured, which lets local servers like llama.cpp omit the header.
-    if pretend_to_be_opencode or api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    return headers
-
-
-async def _chat_completion_stream(
-    http: httpx.AsyncClient,
-    api_key: str,
-    pretend_to_be_opencode: bool,
-    body: dict,
-    log: logging.Logger | None = None,
-):
-    """Stream SSE chunks from an OpenAI-compatible chat/completions endpoint."""
-    headers = _build_request_headers(api_key, pretend_to_be_opencode=pretend_to_be_opencode, stream=True)
-    if log:
-        log.info("STREAM request model=%s messages=%d tools=%d reasoning=%s max_tokens=%s",
-                 body.get("model"), len(body.get("messages", [])),
-                 len(body.get("tools", []) or []), body.get("reasoning_effort"), body.get("max_tokens"))
-    chunk_count = 0
-    finish_reasons: list[str | None] = []
-    try:
-        async with http.stream(
-            "POST",
-            "/chat/completions",
-            json=body,
-            headers=headers,
-        ) as response:
-            if log:
-                log.info("STREAM response status=%s content-type=%s",
-                         response.status_code, response.headers.get("content-type"))
-            response.raise_for_status()
-            done_seen = False
-            async for line in response.aiter_lines():
-                if log:
-                    log.debug("STREAM raw> %s", line[:800])
-                if not line.startswith("data: "):
-                    continue
-                data_str = line[6:]
-                if data_str == "[DONE]":
-                    done_seen = True
-                    if log:
-                        log.info("STREAM [DONE] after %d chunks, finish_reasons=%s",
-                                 chunk_count, finish_reasons)
-                    break
-                try:
-                    data = json.loads(data_str)
-                    choices = []
-                    for c in data.get("choices", []):
-                        d = c.get("delta", {})
-                        tc_list = []
-                        # Some providers (e.g. GLM via opencode zen) emit
-                        # ``"tool_calls": null`` on every delta chunk. Unlike a
-                        # missing key, ``dict.get(..., [])`` returns ``None``
-                        # here (key present, value null) and iterating it
-                        # raises TypeError. ``... or []`` covers both cases.
-                        for t in (d.get("tool_calls") or []):
-                            tc_list.append(_ToolCall(
-                                index=t.get("index", 0),
-                                id=t.get("id", ""),
-                                function=_Function(
-                                    name=t.get("function", {}).get("name", ""),
-                                    arguments=t.get("function", {}).get("arguments", ""),
-                                ),
-                            ))
-                        fr = c.get("finish_reason")
-                        choices.append(_Choice(
-                            delta=_Delta(
-                                content=d.get("content"),
-                                reasoning_content=d.get("reasoning_content"),
-                                tool_calls=tc_list if tc_list else None,
-                            ),
-                            finish_reason=fr,
-                        ))
-                    usage_raw = data.get("usage")
-                    usage = _Usage(total_tokens=usage_raw.get("total_tokens", 0)) if usage_raw else None
-                    chunk_count += 1
-                    if log:
-                        for idx, ch in enumerate(choices):
-                            dlt = ch.delta
-                            log.debug("STREAM chunk#%d c[%d] finish=%s content=%d reasoning=%d tc=%d",
-                                      chunk_count, idx, ch.finish_reason,
-                                      len(dlt.content) if dlt.content else 0,
-                                      len(dlt.reasoning_content) if dlt.reasoning_content else 0,
-                                      len(dlt.tool_calls) if dlt.tool_calls else 0)
-                            if ch.finish_reason:
-                                finish_reasons.append(ch.finish_reason)
-                    yield _StreamChunk(choices=choices, usage=usage)
-                except json.JSONDecodeError:
-                    if log:
-                        log.warning("STREAM json decode error: %s", data_str[:200])
-                    continue
-            if not done_seen and not finish_reasons:
-                # The connection closed without a [DONE] marker and without a
-                # finish reason -- the provider died mid-stream (broken
-                # thinking chain, truncated output). Retryable.
-                if log:
-                    log.warning("STREAM ended WITHOUT [DONE] after %d chunks, finish_reasons=%s",
-                                chunk_count, finish_reasons)
-                raise _StreamAttemptError("connection closed")
-    except _StreamAttemptError:
-        raise
-    except asyncio.CancelledError:
-        raise
-    except httpx.HTTPStatusError as e:
-        # Any HTTP error (503, 429, 400, ...) is worth a retry: flaky
-        # providers degrade with transient errors, and the retry cap bounds
-        # the damage of a genuinely broken request.
-        if log:
-            log.warning("STREAM HTTP error: %r", e)
-        raise _StreamAttemptError(f"HTTP {e.response.status_code}") from e
-    except httpx.HTTPError as e:
-        if log:
-            log.warning("STREAM transport error: %r", e)
-        raise _StreamAttemptError(_stream_error_label(e)) from e
-    except Exception as e:
-        if log:
-            log.exception("STREAM error: %r", e)
-        raise _StreamAttemptError(type(e).__name__) from e
-
-
-class Agent:
     def __init__(
         self,
         name: str,
@@ -329,8 +100,6 @@ class Agent:
         config: dict[str, str],
         session_id: str | None = None,
         *,
-        subagent_type: str | None = None,
-        description: str | None = None,
         registry: dict[str, Agent] | None = None,
         parent: Agent | None = None,
         parent_session: str | None = None,
@@ -339,9 +108,6 @@ class Agent:
         timer_service: Any = None,
         model_name: str | None = None,
         use_bwrap: bool = True,
-        wbs_role: str | None = None,
-        wbs_lane: str | None = None,
-        wbs_owner_wi: int | None = None,
         wbs_service: Any = None,
         limiter: Any = None,
     ):
@@ -350,30 +116,6 @@ class Agent:
         self.session_dir = session_dir
         self.config = config
         self._session_id = session_id or _generate_session_id()
-        # The session's chosen model (display name from the ``models`` config
-        # list). New sessions default to ``default_model``; a session restored
-        # from disk carries its persisted choice, falling back to the default
-        # when that name is no longer in the config. Subagents inherit the
-        # parent's model at spawn time.
-        model_def = get_model(config, resolve_model_name(config, model_name))
-        self._model_name = model_def.name
-        self._api_key = model_def.api_key
-        self._api_url = model_def.api_url.rstrip("/")
-        self._pretend_to_be_opencode = model_def.pretend_to_be_opencode
-        base_headers: dict[str, str] = {}
-        if self._pretend_to_be_opencode:
-            base_headers = {
-                "User-Agent": "opencode/1.18.4",
-                "x-session-affinity": self._session_id,
-                "X-Session-Id": self._session_id,
-            }
-        self._http = httpx.AsyncClient(
-            base_url=self._api_url,
-            headers=base_headers,
-            timeout=httpx.Timeout(600, connect=10),
-        )
-        self.model = model_def.model
-        self.enable_vl = model_def.enable_vl
         self._log = logging.getLogger(f"trilobite.agent.{name}")
         if not self._log.handlers:
             _fh = logging.FileHandler(self.session_dir / "agent.log", encoding="utf-8")
@@ -381,33 +123,18 @@ class Agent:
             self._log.addHandler(_fh)
         self._log.setLevel(config.get("log_level", "WARNING"))
         self._log.propagate = False
-        self.max_context_tokens = model_def.max_context
-        self.max_tokens = model_def.max_tokens
-        self.compaction_trigger_ratio = model_def.compaction_trigger_ratio
-        self._extra_body = model_def.extra_body or {}
-        # Subagents override the system prompt with the role prefix + guidance
-        # and use a fixed role permission.
-        self._subagent_type: str | None = subagent_type
-        self._description: str = description or ""
-        if subagent_type == "explore":
-            role_prompt = subagent_system_prompt("explore")
-        elif subagent_type == "general":
-            role_prompt = subagent_system_prompt("general")
-        elif wbs_role:
-            # A WBS lane session: same base prompt plus the auto-session rules
-            # (close your WI, you cannot restructure the tree, ...).
-            role_prompt = wbs_system_prompt(wbs_role)
-        else:
-            # Primary session: it is the only one that can create WIs, so it is
-            # the only one that gets the WBS discipline block.
-            role_prompt = SYSTEM_PROMPT + "\n\n" + WBS_TOOLS_PROMPT
-        # The project this session belongs to (if any): its secondary
-        # directories are extra allowed directories, listed in the env block so
-        # the model knows about them. Read at session start like the rest of
-        # the env block; grants stay live through ``set_project_dirs``.
-        self._project_name: str | None = None
-        self._project_dirs: list[Path] = []
-        self._load_project()
+        # The session's model endpoint: chosen model, its key/limits/VL flag.
+        # New sessions default to ``default_model``; a session restored from
+        # disk carries its persisted choice, falling back to the default when
+        # that name is no longer in the config; subagents inherit the parent's
+        # model at spawn time.
+        self.model_client = ModelClient(config, self._session_id, model_name, self._log)
+        # The role prompt is the subclass's contribution (primary + WBS
+        # discipline block, a WBS lane's procedures, or a subagent role).
+        role_prompt = self.build_role_prompt()
+        # The session's persisted configuration: project, directory grants,
+        # sandbox switch (see :mod:`src.trilobite.agent_state`).
+        self.state = SessionState(session_dir, self.working_dir, config, use_bwrap=use_bwrap)
         # Prepend a dynamic environment block (working dir, git, platform)
         # so the model knows where it is and prefers relative paths over
         # guessed absolute paths that drift outside the workspace.
@@ -434,7 +161,7 @@ class Agent:
         # model has not seen yet, or (b) a user message (start/steer) arrived
         # since the model last read history. ``_force_run`` is set after
         # compaction so the model gets one turn on the rebuilt context.
-        # ``_need_compact`` requests the next turn produce a handoff summary;
+        # ``need_compact`` requests the next turn produce a handoff summary;
         # tools are still advertised (for cache stability) but any call is
         # intercepted. The turn after that rebuilds the context.
         self._pending_tool_results: bool = False
@@ -445,29 +172,12 @@ class Agent:
         # a compaction turn regardless of the token threshold.
         self._user_read_cursor: int = self._count_user_messages()
         self._force_run: bool = False
-        self._need_compact: bool = False
-        if subagent_type == "explore":
-            self._permission: AgentPermission = ExploreSubagentPermission()
-        elif subagent_type == "general":
-            self._permission: AgentPermission = GeneralSubagentPermission()
-        elif wbs_role:
-            self._permission: AgentPermission = WbsAgentPermission()
-        else:
-            self._permission: AgentPermission = PrimaryPermission()
-        self._additional_dirs: list[Path] = []
-        # Session sandbox switch (persisted in session.json): bash runs under
-        # bubblewrap and the file tools do their disk access in a sandboxed
-        # worker. Sessions written before the switch existed default to on.
-        self._use_bwrap: bool = bool(use_bwrap)
-        # Global fixed allowed dirs from the config (``allowed_dirs``): granted
-        # to every session, never persisted per session, never revocable from
-        # the UI. Relative entries resolve against this session's working dir.
-        self._global_dirs = normalize_dirs(
-            self.config.get("allowed_dirs", []) or [], self.working_dir
-        )
+        self.need_compact: bool = False
+        # The permission policy is the subclass's contribution (its role,
+        # fixed at construction: a role, not a mode).
+        self.permission: AgentPermission = self.create_permission()
         self._permission_event: asyncio.Event = asyncio.Event()
         self._permission_approved: bool = False
-        self._permission_path: str = ""
         # ── subagent lifecycle ───────────────────────────────────────────
         self._registry: dict[str, Agent] | None = registry
         self._parent_ref: Agent | None = parent
@@ -477,7 +187,7 @@ class Agent:
         self._interrupted: bool = False
         self._children: list[Agent] = []
         # The Popen of the bash command currently running in a worker thread
-        # (None when idle). Set/cleared via _register_proc so interrupt() can
+        # (None when idle). Set/cleared via register_proc so interrupt() can
         # kill it instead of blocking until the command finishes on its own.
         self._current_proc = None
         # The event loop of the run coroutine, captured so worker-thread
@@ -490,34 +200,99 @@ class Agent:
         # the CancelledError handler salvage the partial output the on_output
         # callback already collected. Keyed by tool_call_id.
         self._tool_output_buffer: dict[str, list[tuple[str, str]]] = {}
-        self._initial_prompt: str = ""
         self._final_state: str = "completed"
         self._final_result: str = ""
         # The TimerService backing the sleep_until virtual tool (injected by
         # the server for primary agents; None for CLI/subagents -> the tool
-        # returns an error). ``_sleeping_until`` holds the armed suspension's
-        # target (epoch seconds) from the sleep_until call until the session
-        # wakes: the run loop breaks on it, and the deferred tool result is
-        # delivered when the suspension ends (timer / /wake / user interrupt)
-        # -- see _deliver_sleep_results.
-        self._timer_service = timer_service
-        self._sleeping_until: float | None = None
-        # WBS lane ownership (set at spawn time, fixed for the session) plus the
-        # WI currently assigned by the scheduler -- the latter is runtime state:
-        # the database is the single source of truth, this mirror only feeds
-        # the ``wbs`` tool's authorization and the frontend.
-        self._wbs_role = wbs_role
-        self._wbs_lane = wbs_lane or wbs_role
-        self._wbs_owner_wi = wbs_owner_wi
-        self._wbs_service = wbs_service
-        self._wbs_current_wi: int | None = None
+        # returns an error). The controller owns the armed target and the
+        # delivery of the deferred results.
+        self.timer_service = timer_service
+        self.sleep = SleepController(self)
+        self.wbs_service = wbs_service
         #: Global gate for automatically created sessions (subagent / WBS).
         self._limiter = limiter
         self._auto_slot_held = False
+        # The tool-call executor (virtual-tool table + real-tool dispatch).
+        self.tool_runner = ToolRunner(self)
+
+    @property
+    def model_name(self) -> str:
+        """Display name of the session's chosen model."""
+        return self.model_client.model_name
+
+    @property
+    def model(self) -> str:
+        """Wire model name sent to the provider."""
+        return self.model_client.model
+
+    @property
+    def enable_vl(self) -> bool:
+        """Whether the session's model accepts image input."""
+        return self.model_client.enable_vl
+
+    @property
+    def max_context_tokens(self) -> int:
+        """Context window of the session's model."""
+        return self.model_client.max_context_tokens
+
+    @property
+    def max_tokens(self) -> int:
+        """Per-response output budget of the session's model."""
+        return self.model_client.max_tokens
+
+    @property
+    def compaction_trigger_ratio(self) -> float:
+        """Fraction of the context window that triggers compaction."""
+        return self.model_client.compaction_trigger_ratio
 
     @property
     def session_id(self) -> str:
         return self._session_id
+
+    # ── subclass hooks ───────────────────────────────────────────────────
+
+    @abstractmethod
+    def build_role_prompt(self) -> str:
+        """The role prompt this session kind runs under."""
+
+    @abstractmethod
+    def create_permission(self) -> AgentPermission:
+        """The permission policy this session kind operates under."""
+
+    def virtual_tools(self) -> list[VirtualTool]:
+        """Virtual tools this session offers the model (:mod:`virtual_tools`)."""
+        return []
+
+    def on_first_user_message(self, message: str) -> None:
+        """Hook: the session's first real user message (auto-titling)."""
+
+    def on_run_finished(self) -> None:
+        """Hook: the run ended (for any reason); seal if bounded."""
+
+    def session_snapshot(self) -> dict:
+        """Snapshot fields describing this session kind to the frontend."""
+        return {
+            "is_subagent": self.subagent_type is not None,
+            "subagent_type": self.subagent_type,
+            "description": self.description,
+        }
+
+    async def ask_permission(self, perm_path: str, tool_name: str, message: str) -> bool:
+        """Ask the user to grant ``perm_path`` for ``tool_name``; await the answer.
+
+        Also fans the prompt out to running children, so it is visible no
+        matter which session the user is viewing.
+        """
+        await self.broadcast_to_children({
+            "type": "permission_request",
+            "session": self.name,
+            "path": perm_path,
+            "tool": tool_name,
+            "message": message,
+        })
+        self._permission_event.clear()
+        await self._permission_event.wait()
+        return self._permission_approved
 
     @property
     def _parent(self) -> Agent | None:
@@ -533,148 +308,6 @@ class Agent:
             return self._registry.get(self._parent_session)
         return None
 
-    async def chat_completion(self, messages: list[dict], stream: bool = False, tools: list[dict] | None = None):
-        """Make a chat completion request. Returns parsed JSON for non-stream,
-        or an async generator of _StreamChunk for stream."""
-        body: dict = {"model": self.model, "messages": messages}
-        if tools is not None:
-            body["tools"] = tools
-        body["stream"] = stream
-        body["max_tokens"] = self.max_tokens
-        # Model-specific extra fields (e.g. ``reasoning_effort``/``thinking``
-        # for thinking models) are user-defined per model in ``extra_body``
-        # and merged verbatim into the request body.
-        body.update(self._extra_body)
-        if stream:
-            body["stream_options"] = {"include_usage": True}
-            return _chat_completion_stream(
-                self._http,
-                self._api_key,
-                self._pretend_to_be_opencode,
-                body,
-                log=self._log,
-            )
-        else:
-            headers = _build_request_headers(
-                self._api_key,
-                pretend_to_be_opencode=self._pretend_to_be_opencode,
-            )
-            resp = await self._http.post("/chat/completions", json=body, headers=headers)
-            resp.raise_for_status()
-            return resp.json()
-
-    async def _drain_stream(self, stream, model: ModelMessage) -> str | None:
-        """Consume one chat-completion stream into ``model``.
-
-        Reasoning/text deltas are appended to the model message and forwarded
-        to subscribers (``thinking``/``text`` events); tool-call fragments are
-        accumulated into ``model.tool_calls``. Token usage carried by the
-        stream is recorded on the agent. Nothing touches disk here -- the turn
-        is persisted only after it is validated by the caller.
-
-        Returns the last ``finish_reason`` seen on the stream (``None`` if the
-        stream ended without one), which the caller uses to diagnose
-        truncated/empty completions.
-
-        Tool-call fragments are accumulated **per ``index``** (the chunk's
-        ``tool_calls[0].index`` field): providers stream each parallel call's
-        id/name once at its start and then only argument fragments, and while
-        llama.cpp emits calls sequentially (each next call re-sends its id),
-        others may interleave argument fragments of several calls. Keying the
-        accumulator on the id alone would merge interleaved fragments into one
-        call; keying on the index keeps each call's arguments separate, and
-        the final list is emitted in index order. ``tool_stream`` events keep
-        the old id-driven shape (a ``complete: True`` closes the previous
-        bubble when a new id-bearing call starts streaming).
-        """
-        # index -> {id, name, args} accumulators.
-        indexed: dict[int, dict[str, str]] = {}
-        active_index: int | None = None
-        last_finish: str | None = None
-
-        async for chunk in stream:
-            delta = chunk.choices[0].delta if chunk.choices else None
-
-            # Capture real token usage from stream
-            if chunk.usage:
-                self._token_count = chunk.usage.total_tokens
-                self._persist_token_count()
-
-            if chunk.choices:
-                fr = chunk.choices[0].finish_reason
-                if fr:
-                    last_finish = fr
-
-            if delta is None:
-                continue
-
-            if hasattr(delta, "reasoning_content") and delta.reasoning_content:
-                model.think += delta.reasoning_content
-                await self._send_stream_event({"type": "thinking", "text": delta.reasoning_content})
-
-            if delta.content:
-                model.content += delta.content
-                await self._send_stream_event({"type": "text", "text": delta.content})
-
-            if delta.tool_calls:
-                for tc in delta.tool_calls:
-                    entry = indexed.setdefault(tc.index, {"id": "", "name": "", "args": ""})
-                    if tc.id:
-                        entry["id"] = tc.id
-                    if tc.function:
-                        if tc.function.name:
-                            entry["name"] = tc.function.name
-                        if tc.function.arguments:
-                            entry["args"] += tc.function.arguments
-                    if tc.id and entry["name"] and active_index != tc.index:
-                        # A new id-bearing call starts streaming: close the
-                        # previous bubble (if any) and open this one.
-                        if active_index is not None:
-                            prev = indexed[active_index]
-                            await self._send_stream_event({
-                                "type": "tool_stream",
-                                "tool_name": prev["name"],
-                                "args": prev["args"],
-                                "complete": True,
-                            })
-                        active_index = tc.index
-                        await self._send_stream_event({
-                            "type": "tool_stream",
-                            "tool_name": entry["name"],
-                            "args": "",
-                            "complete": False,
-                        })
-                    elif (
-                        tc.index == active_index
-                        and entry["name"]
-                        and tc.function
-                        and tc.function.arguments
-                    ):
-                        await self._send_stream_event({
-                            "type": "tool_stream",
-                            "tool_name": entry["name"],
-                            "args": entry["args"],
-                            "complete": False,
-                        })
-
-        if active_index is not None:
-            entry = indexed[active_index]
-            await self._send_stream_event({
-                "type": "tool_stream",
-                "tool_name": entry["name"],
-                "args": entry["args"],
-                "complete": True,
-            })
-        for idx in sorted(indexed):
-            entry = indexed[idx]
-            if entry["id"]:
-                model.tool_calls.append(ToolCall(
-                    id=entry["id"],
-                    name=entry["name"],
-                    arguments=entry["args"],
-                ))
-        return last_finish
-
     async def _stream_turn(
         self,
         messages: list[dict],
@@ -683,120 +316,24 @@ class Agent:
         *,
         require_content: bool = True,
     ) -> None:
-        """Run one chat-completion stream, retrying failed attempts.
+        """Stream one turn into ``model``; the retry gate is the model client's.
 
-        Unified retry mechanism for every kind of bad stream: any HTTP error,
-        a premature disconnect (stream ended without a completion signal --
-        neither a ``[DONE]`` marker nor a ``finish_reason``), or an empty
-        completion (no content and no tool calls). A failed attempt's partial
-        output -- possibly a broken thinking chain, a truncated reply, or
-        tool-call fragments -- is discarded (``model`` was appended
-        unpersisted by the caller) and the *identical* request is re-issued,
-        so the retry is a clean replay of the same turn. Each retry broadcasts
-        a ``status`` banner carrying the failure reason and a ``turn_restart``
-        event, then backs off linearly starting at 5s, +5s each retry. After
-        ``max_stream_retries`` attempts (config, default 10, total attempts
-        including the first) the partial output is dropped and the last
-        :class:`_StreamAttemptError` is re-raised for the run's error path.
-
-        The ``finish_reason`` is the provider's single authoritative declaration of
-        what the turn contains, and the output must match it (mirroring the
-        OpenAI SDK, which fires done events on the finish and treats
-        ``length``/``content_filter`` finishes as invalid completions):
-        ``tool_calls`` requires tool calls, ``stop`` requires non-thinking
-        content, and tool calls require the ``tool_calls`` seal. Tool-call
-        turns routinely ship with ``content: null`` (verified against qwen3.8
-        via llama.cpp: reasoning deltas + ``finish_reason="tool_calls"`` +
-        ``[DONE]``, no text), so calls alone satisfy that turn. Every mismatch --
-        half-baked calls, a seal without calls, stop without content,
-        truncated or empty output -- discards the whole turn. Mismatches are
-        retried except ``length`` truncations, which are deterministic (the
-        identical request would hit the same token budget again) and fail
-        immediately. ``require_content=False`` (interrupt summaries) skips
-        these checks; ``_need_compact`` turns also skip them (their tool calls
-        are intercepted and the loop relies on the interception results
-        instead).
-
-        ``model`` is reset in place on retry, so the caller's reference stays
-        valid and history holds one clean open model message.
+        The agent supplies what the transport must not own: the history the
+        failed attempts are discarded from, the stream-event sink, the token
+        accounting callback, and the compaction-mode flag that suppresses the
+        finish_reason consistency checks (see
+        :meth:`~src.trilobite.model_client.ModelClient.stream_turn`).
         """
-        max_tries = max(1, int(self.config.get("max_stream_retries", 10)))
-        tries = 0
-        while True:
-            tries += 1
-            try:
-                stream = await self.chat_completion(messages=messages, stream=True, tools=tools)
-                last_finish = await self._drain_stream(stream, model)
-                if require_content and not self._need_compact:
-                    # finish_reason is the provider's single authoritative
-                    # declaration of what the turn contains; the output must
-                    # match it (OpenAI SDK treats it the same way: length /
-                    # content_filter finishes are invalid, done events fire on
-                    # the finish). Every mismatch is discarded and retried:
-                    if model.tool_calls:
-                        # Tool calls need the ``tool_calls`` seal -- without
-                        # it the calls are half-baked (truncated arguments /
-                        # protocol contradiction) and never executed.
-                        if last_finish != "tool_calls":
-                            if last_finish == "length":
-                                # Truncated arguments are deterministic: the
-                                # identical request would truncate again, so
-                                # no retry -- fail fast.
-                                raise _StreamAttemptError("tool calls truncated (length)", retryable=False)
-                            raise _StreamAttemptError("incomplete tool calls")
-                    elif last_finish == "stop":
-                        # A "stop" finish declares a completed text reply: it
-                        # must carry non-thinking content.
-                        if not model.content:
-                            raise _StreamAttemptError("stop without content")
-                    elif last_finish == "tool_calls":
-                        # A tool_calls seal with no calls at all: contradiction.
-                        raise _StreamAttemptError("tool_calls finish without tool calls")
-                    elif not model.content:
-                        # length / content_filter / missing finish with nothing
-                        # produced: truncated (verified against qwen3.8:
-                        # thinking hit the token budget, content never
-                        # started) or a plain empty completion.
-                        if last_finish == "length":
-                            # Truncated thinking is deterministic: the same
-                            # request would hit the same token budget again.
-                            # No retry -- fail fast with the reason surfaced.
-                            raise _StreamAttemptError("output truncated (length)", retryable=False)
-                        raise _StreamAttemptError("empty response")
-                # A successful request retires any retry banner shown so far:
-                # the failure is over, and the next failure starts counting
-                # from 1 again (the attempt counter is per-turn anyway).
-                await self._send_stream_event({"type": "status", "text": ""})
-                return
-            except _StreamAttemptError as e:
-                self._log.warning(
-                    "TURN stream try %d/%d failed: %s (think=%d content=%d calls=%d)",
-                    tries, max_tries, e, len(model.think), len(model.content), len(model.tool_calls),
-                )
-                if not e.retryable or tries >= max_tries:
-                    # Give up: either the failure is deterministic (length
-                    # truncation -- a retry replays identically) or the retry
-                    # budget is spent. Drop the failed attempt's partial
-                    # output (never persisted) so the error state is clean and
-                    # the next user message starts a fresh turn; surface the
-                    # last error to the run handler.
-                    self.history.remove(model)
-                    self.history.close_model()
-                    raise
-                # Discard the partial attempt -- broken thinking, truncated
-                # text, tool-call fragments -- and replay the same request.
-                model.think = ""
-                model.content = ""
-                model.tool_calls = []
-                self.history.remove(model)
-                self.history.append_model(model)
-                await self._send_stream_event({
-                    "type": "status",
-                    "text": f"⚠️ LLM request failed ({e}), retrying ({tries + 1}/{max_tries})...",
-                })
-                await self._send_stream_event({"type": "turn_restart"})
-                # Linear backoff between attempts: 5s, then +5s each retry (5, 10, 15, ...).
-                await asyncio.sleep(5 * tries)
+        await self.model_client.stream_turn(
+            messages,
+            tools,
+            model,
+            history=self.history,
+            emit=self.send_stream_event,
+            on_usage=self._record_usage,
+            require_content=require_content,
+            skip_content_checks=self.need_compact,
+        )
 
     def _load_working_context(self) -> str:
         """Load AGENTS.md and other context from the working directory."""
@@ -837,11 +374,11 @@ class Agent:
             f"  Is directory a git repo: {'yes' if self._is_git_repo else 'no'}",
             f"  Platform: {platform.system().lower()}",
         ]
-        if self._project_name:
-            lines.append(f"  Project: {self._project_name}")
-        if self._project_dirs:
+        if self.state.project_name:
+            lines.append(f"  Project: {self.state.project_name}")
+        if self.state.project_dirs:
             lines.append("  Secondary directories (pre-approved extra directories):")
-            for d in self._project_dirs:
+            for d in self.state.project_dirs:
                 lines.append(f"    - {d}")
         lines.append("</env>")
         return "\n".join(lines)
@@ -865,39 +402,14 @@ class Agent:
 
         The change takes effect from the next LLM request (i.e. the next
         send; an in-flight run picks it up at its next completion call).
-        Persisting the choice to ``session.json`` is the caller's job; here
-        the agent's effective settings (endpoint, key, limits, VL flag) are
-        updated so ``chat_completion`` uses the new model. The system prompt
-        is rebuilt when the switch flips ``enable_vl``, and the persisted
-        SystemMessage is rewritten to match (the model change already
-        invalidates the provider cache, so touching the API prefix is free).
+        Persisting the choice to ``session.json`` is the caller's job; the
+        model client updates the effective settings (endpoint, key, limits,
+        VL flag). The system prompt is rebuilt when the switch flips
+        ``enable_vl``, and the persisted SystemMessage is rewritten to match
+        (the model change already invalidates the provider cache, so touching
+        the API prefix is free).
         """
-        model_def = get_model(self.config, name)
-        self._model_name = model_def.name
-        self.model = model_def.model
-        self._api_key = model_def.api_key
-        self.enable_vl = model_def.enable_vl
-        self.max_context_tokens = model_def.max_context
-        self.max_tokens = model_def.max_tokens
-        self.compaction_trigger_ratio = model_def.compaction_trigger_ratio
-        self._extra_body = model_def.extra_body or {}
-        self._pretend_to_be_opencode = model_def.pretend_to_be_opencode
-        url = model_def.api_url.rstrip("/")
-        if url != self._api_url:
-            self._api_url = url
-            self._http.base_url = url
-        # Update opencode-style base headers when switching models.
-        base_headers: dict[str, str] = {}
-        if self._pretend_to_be_opencode:
-            base_headers = {
-                "User-Agent": "opencode/1.18.4",
-                "x-session-affinity": self._session_id,
-                "X-Session-Id": self._session_id,
-            }
-        self._http.headers.update(base_headers)
-        for key in ["User-Agent", "x-session-affinity", "X-Session-Id"]:
-            if not self._pretend_to_be_opencode and key in self._http.headers:
-                del self._http.headers[key]
+        self.model_client.apply_model(name)
         self.system_prompt = self._build_system_prompt()
         if self.history and isinstance(self.history[0], SystemMessage):
             self.history[0].content = self.system_prompt + self.working_context
@@ -918,20 +430,21 @@ class Agent:
     @property
     def kind(self) -> str:
         """Session kind for the frontend: 'main' | 'subagent' | 'wbs'."""
-        if self._subagent_type is not None:
-            return "subagent"
-        if self._wbs_role:
-            return "wbs"
-        return "main"
+        return self.KIND
 
     @property
     def is_auto_session(self) -> bool:
         """True for sessions the program creates in batches (quota-counted)."""
-        return self._subagent_type is not None or self._wbs_role is not None
+        return self.USES_QUOTA
+
+    @property
+    def wbs_tool_kind(self) -> str:
+        """The ``wbs`` tool's view of this session ('main' | 'wbs')."""
+        return self.WBS_TOOL_KIND
 
     def set_wbs_current_wi(self, wi: int | None) -> None:
         """Tell the session which WI it is working on (scheduler-owned state)."""
-        self._wbs_current_wi = wi
+        self.wbs_current_wi = wi
 
     def interrupt(self) -> None:
         """Hard-stop a running subagent's current work, then summarize.
@@ -951,7 +464,7 @@ class Agent:
         if self._task is not None and not self._task.done():
             self._task.cancel()
 
-    def _register_proc(self, proc) -> None:
+    def register_proc(self, proc) -> None:
         """Record the bash subprocess currently running (or None when idle).
 
         Called from the worker thread that runs execute_tool; interrupt()
@@ -968,13 +481,13 @@ class Agent:
         raises CancelledError at the ``await asyncio.to_thread`` and orphans
         the worker thread; without killing the process group the command would
         keep running in the background. Reads ``_current_proc`` (set by the
-        worker thread via ``_register_proc``).
+        worker thread via ``register_proc``).
         """
         proc = self._current_proc
         if proc is not None and proc.poll() is None:
             kill_process_group(proc)
 
-    def _make_output_callback(self, tool_call_id: str):
+    def make_output_callback(self, tool_call_id: str):
         """Build a line-by-line output callback for a bash tool call.
 
         Runs in the worker thread that executes bash; each output line is
@@ -996,21 +509,14 @@ class Agent:
                 "text": text,
             }
             asyncio.run_coroutine_threadsafe(
-                self._send_stream_event(event), self._loop
+                self.send_stream_event(event), self._loop
             )
         return _on_output
 
     @property
     def all_additional_dirs(self) -> list[Path]:
         """Effective grants: global config dirs, project secondary dirs, session dirs."""
-        out = list(self._global_dirs)
-        for d in self._project_dirs:
-            if d not in out:
-                out.append(d)
-        for d in self._additional_dirs:
-            if d not in out:
-                out.append(d)
-        return out
+        return self.state.all_dirs
 
     def set_project_dirs(self, dirs: list[str]) -> None:
         """Replace the project's secondary-directory grants, canonicalized.
@@ -1018,44 +524,37 @@ class Agent:
         Kept in sync to running subagents so they share the project's
         pre-approved directories.
         """
-        old = self._project_dirs
-        self._project_dirs = normalize_dirs(dirs, self.working_dir)
-        if self._children and self._project_dirs != old:
+        old = list(self.state.project_dirs)
+        self.state.set_project_dirs(dirs)
+        if self._children and self.state.project_dirs != old:
             for c in list(self._children):
-                c.set_project_dirs([str(d) for d in self._project_dirs])
+                c.set_project_dirs([str(d) for d in self.state.project_dirs])
 
     def set_additional_dirs(self, dirs: list[str]):
         """Replace the allowed-directory grants, canonicalized and deduped.
 
-        Grants are normalized (``~`` expanded, symlinks resolved, relative
-        paths against the working dir) so the same directory can never be
-        listed twice under different spellings. When this session's grants
-        change, running subagents are kept in sync: they inherit the new
-        grants (so they stop re-requesting what the user already allowed)
-        and lose the ones this session dropped.
+        When this session's grants change, running subagents are kept in sync:
+        they inherit the new grants (so they stop re-requesting what the user
+        already allowed) and lose the ones this session dropped.
         """
-        old = self._additional_dirs
-        new: list[Path] = []
-        for d in dirs:
-            resolved = normalize_dir(d, self.working_dir)
-            if resolved not in new:
-                new.append(resolved)
-        self._additional_dirs = new
+        old = list(self.state.additional_dirs)
+        self.state.set_additional_dirs(dirs)
+        new = self.state.additional_dirs
         if self._children and new != old:
             removed = [d for d in old if d not in new]
             for c in list(self._children):
                 # Keep the child's own grants, drop what the parent removed,
                 # then add the parent's current grants (union semantics).
-                merged = [d for d in c._additional_dirs if d not in removed]
+                merged = [d for d in c.state.additional_dirs if d not in removed]
                 for d in new:
                     if d not in merged:
                         merged.append(d)
                 c.set_additional_dirs([str(d) for d in merged])
 
-    def _add_additional_dir(self, path: str):
+    def add_additional_dir(self, path: str):
         """Grant one more directory, persist it, and share it with children."""
-        self.set_additional_dirs([str(d) for d in self._additional_dirs] + [path])
-        self._persist_additional_dirs()
+        self.set_additional_dirs([str(d) for d in self.state.additional_dirs] + [path])
+        self.state.persist_additional_dirs()
 
     def resolve_permission(self, approved: bool):
         self._permission_approved = approved
@@ -1069,12 +568,17 @@ class Agent:
         persisted value is the real usage of the last request, which is exactly
         what compaction compares against its threshold.
         """
-        self._token_count = int(info.get("token_count") or 0)
+        self._token_count = SessionState.restore_token_count(info)
+
+    @property
+    def token_count(self) -> int:
+        """Real token usage reported by the provider's last response."""
+        return self._token_count
 
     @property
     def use_bwrap(self) -> bool:
         """Whether this session's disk access runs under the sandbox."""
-        return self._use_bwrap
+        return self.state.use_bwrap
 
     def set_use_bwrap(self, enabled: bool) -> None:
         """Turn the session sandbox on or off and persist the choice.
@@ -1083,56 +587,21 @@ class Agent:
         running subagents are kept in sync so children never access disk
         outside the boundary their parent runs under.
         """
-        self._use_bwrap = bool(enabled)
-        self._update_session_json({"use_bwrap": self._use_bwrap})
+        self.state.use_bwrap = bool(enabled)
+        self.state.persist_use_bwrap()
         for child in self._children:
-            child.set_use_bwrap(self._use_bwrap)
+            child.set_use_bwrap(self.state.use_bwrap)
 
-    def _persist_additional_dirs(self):
-        """Write additional_dirs back to session.json."""
-        self._update_session_json({"additional_dirs": [str(d) for d in self._additional_dirs]})
-
-    def _persist_token_count(self):
-        """Write the token count back to session.json."""
-        self._update_session_json({"token_count": self._token_count})
-
-    def _update_session_json(self, updates: dict):
-        """Update fields in session.json."""
-        session_json = self.session_dir / "session.json"
-        if session_json.exists():
-            try:
-                info = json.loads(session_json.read_text())
-                info.update(updates)
-                write_json_atomic(session_json, info)
-            except Exception:
-                pass
+    def _record_usage(self, total_tokens: int) -> None:
+        """Record the provider-reported token count of the last response."""
+        self._token_count = total_tokens
+        self.state.persist_token_count(self._token_count)
 
     def _maybe_auto_title(self, message: str) -> None:
-        """Auto-name the session from the first user message.
+        """Auto-name the session from its first user message (see SessionState)."""
+        self.state.auto_title(message)
 
-        Takes the first 50 characters of the message (whitespace collapsed to
-        single spaces) as the session ``name``. Skipped once a title has been
-        set -- whether by this auto-naming or by a manual rename -- so re-runs
-        (e.g. reverting back to the first message) and user-chosen names are
-        preserved. The ``titled`` flag in session.json records this.
-        """
-        session_json = self.session_dir / "session.json"
-        if not session_json.exists():
-            return
-        try:
-            info = json.loads(session_json.read_text())
-        except Exception:
-            return
-        if info.get("titled"):
-            return
-        title = " ".join(message.split())[:50]
-        if not title:
-            return
-        info["name"] = title
-        info["titled"] = True
-        write_json_atomic(session_json, info)
-
-    async def _send_stream_event(self, event: dict):
+    async def send_stream_event(self, event: dict):
         await self._broker.publish(event, len(self.history.raw))
 
     def _count_user_messages(self) -> int:
@@ -1152,7 +621,7 @@ class Agent:
             and not m.is_mode_notification
         )
 
-    async def _append_image_user_message(self, image: Image) -> None:
+    async def append_image_user_message(self, image: Image) -> None:
         """Insert a follow-up user message carrying an image read by a tool.
 
         This mirrors opencode: after a tool reads an image, the image is sent as
@@ -1163,7 +632,7 @@ class Agent:
         user_seq = self._count_user_messages()
         user = UserMessage("", images=[image])
         self.history.append(user)
-        await self._send_stream_event({
+        await self.send_stream_event({
             "type": "user",
             "id": user._id,
             "text": "",
@@ -1206,12 +675,12 @@ class Agent:
         """
         if not self._has_unread_compact_command() or not self._has_compactable_content():
             return
-        self._need_compact = True
+        self.need_compact = True
         prompt = build_compact_prompt(self)
         user_seq = self._count_user_messages()
         user = UserMessage(prompt, is_compact_prompt=True)
         self.history.append(user)
-        await self._send_stream_event({"type": "user", "id": user._id, "text": prompt, "user_seq": user_seq})
+        await self.send_stream_event({"type": "user", "id": user._id, "text": prompt, "user_seq": user_seq})
 
     def _has_compactable_content(self) -> bool:
         """Whether there is real conversation after the last compact marker.
@@ -1281,7 +750,7 @@ class Agent:
         self.history.append(CompactMarker())
         self.history.append(SystemMessage(rebuilt_system))
         self.history.append(UserMessage(f"<compact>\n{summary}</compact>", compact_summary=True))
-        self._need_compact = False
+        self.need_compact = False
         self._force_run = True
         self._token_count = 0
         return pending_steers
@@ -1293,7 +762,7 @@ class Agent:
         # Automatically created sessions (subagent / WBS lane) share one global
         # concurrency gate. The scheduler may have reserved the slot before
         # starting the run (_auto_slot_held); everything else queues here.
-        if self.is_auto_session and self._limiter is not None and not self._auto_slot_held:
+        if self.USES_QUOTA and self._limiter is not None and not self._auto_slot_held:
             await self._limiter.acquire()
             self._auto_slot_held = True
 
@@ -1307,17 +776,7 @@ class Agent:
         # TimerService still holds the armed suspension, so consult the
         # service too -- otherwise an early user message would leave the
         # stale timer armed and the session would be woken twice.
-        if self._sleeping_until is not None or (
-            self._timer_service is not None and self._timer_service.is_sleeping(self.name)
-        ):
-            wake_at = self._sleeping_until
-            if wake_at is None and self._timer_service is not None:
-                wake_at = self._timer_service.sleep_until(self.name)
-            await self._deliver_sleep_results(wake_at, SLEEP_INTERRUPTED)
-            self._sleeping_until = None
-            if self._timer_service is not None:
-                self._timer_service.cancel(self.name)
-            await self._send_stream_event({"type": "sleep_end", "session": self.name})
+        await self.sleep.on_run_start()
 
         self._ensure_system_message()
         # Guard against a dangling assistant(tool_calls) lacking results left
@@ -1339,24 +798,10 @@ class Agent:
                 has_unread_user = self._count_user_messages() > self._user_read_cursor
                 if not (self._pending_tool_results or has_unread_user or self._force_run):
                     break
-                # A sleep_until suspension ends this run here. The flags are
-                # intentionally NOT cleared: the deferred results stay
-                # undelivered so the wake-up run resumes the loop exactly
-                # where this one stopped. A steering message that landed
-                # meanwhile (sleep runs last, so this window is the tail of
-                # the batch) means the suspension never took effect: deliver
-                # the results as cancelled and keep answering in this run --
-                # the user gets their response now instead of at the target
-                # time.
-                if self._sleeping_until is not None:
-                    if has_unread_user:
-                        await self._deliver_sleep_results(self._sleeping_until, SLEEP_CANCELLED)
-                        self._sleeping_until = None
-                        if self._timer_service is not None:
-                            self._timer_service.cancel(self.name)
-                        await self._send_stream_event({"type": "sleep_end", "session": self.name})
-                    else:
-                        break
+                # A sleep_until suspension ends this run here (or is
+                # cancelled when a steering message landed meanwhile).
+                if await self.sleep.gate(has_unread_user):
+                    break
                 # About to run a turn, which consumes any pending tool results
                 # and forced run; clear them so a plain-text turn afterwards
                 # does not spuriously continue.
@@ -1367,7 +812,7 @@ class Agent:
                 # also wait out an in-flight run) turns this turn into the
                 # compaction turn: mark it and append the compact prompt, which
                 # combine_new_messages folds in last among the unread inputs.
-                if not self._need_compact:
+                if not self.need_compact:
                     await self._trigger_compact_command()
                 messages = self.history.get_api_messages(
                     image_dir=self.session_dir / "images",
@@ -1379,16 +824,16 @@ class Agent:
                 # next continuation check.
                 self._user_read_cursor = self._count_user_messages()
 
-                await self._send_stream_event({"type": "turn"})
+                await self.send_stream_event({"type": "turn"})
 
                 # The tools list is identical on every turn, so the request
                 # prefix stays cache-stable. Tool differences (subagent roles,
                 # compaction turn) are enforced by permission.intercept at
                 # execution time, not by withholding tool definitions; any
                 # tool call during the compaction turn is intercepted (see
-                # the _need_compact branch below) so the tools never actually
+                # the need_compact branch below) so the tools never actually
                 # execute.
-                tools = self._permission.filter_definitions(
+                tools = self.permission.filter_definitions(
                     enable_vl=self.enable_vl
                 )
                 # Begin the turn: append an empty model message and mutate it as
@@ -1409,7 +854,7 @@ class Agent:
                 # max_stream_retries attempts are spent.
                 await self._stream_turn(messages, tools, model)
 
-                await self._send_stream_event({
+                await self.send_stream_event({
                     "type": "usage",
                     "token_count": self._token_count,
                     "max_context_tokens": self.max_context_tokens,
@@ -1422,11 +867,7 @@ class Agent:
                 if not model.content and not model.think and not model.tool_calls:
                     self._log.warning("TURN produced EMPTY model output (no content/thinking/tool_calls)")
 
-                # Set by a `wbs` closure tool result (see below): it ends this
-                # run after the current batch. Initialised per turn, because a
-                # plain-text turn never enters the tool_calls branch and must
-                # not read an unbound variable.
-                wi_closed = False
+                closed_work_item = False
                 if model.tool_calls:
                     # Persist the model message (with tool_calls) before
                     # executing tools, so a crash between tools leaves a
@@ -1434,148 +875,27 @@ class Agent:
                     self.history.save()
                     current_model_persisted = True
                     self._pending_tool_results = True
-
-                    # sleep_until suspends the session, so it always runs
-                    # after every sibling call of the batch (stable sort):
-                    # "other calls run to completion before the suspension
-                    # starts" holds by construction.
-                    for tc in sorted(model.tool_calls, key=lambda c: c.name == "sleep_until"):
-                        args = {}
-                        try:
-                            args = json.loads(tc.arguments)
-                        except json.JSONDecodeError:
-                            pass
-
-                        tool_name = tc.name
-                        await self._send_stream_event({"type": "tool_start", "tool": tool_name, "args": args, "tool_call_id": tc.id})
-
-                        tool_result: dict[str, Any]
-                        blocked = self._permission.intercept(tool_name)
-                        if blocked is not None:
-                            tool_result = {"result": blocked}
-                        elif self._need_compact:
-                            # Compaction turn: tools stay advertised (for
-                            # prefix-cache stability) but must not execute. If
-                            # the model calls one despite the compaction prompt,
-                            # intercept it so no side effects happen; the turn
-                            # is retried below until the model emits a text-only
-                            # handoff summary.
-                            tool_result = {"result": "Compaction in progress: tool calls are not executed during the compaction turn. Respond with the handoff summary as text only, do not call any tools."}
-                        elif tool_name == "task":
-                            tool_result = await self._run_subagents(args)
-                        elif tool_name == "sleep_until":
-                            tool_result = await self._run_sleep_tool(args)
-                        elif tool_name == "wbs":
-                            tool_result = self._run_wbs_tool(args)
-                        else:
-                            # Tools are synchronous (notably bash's subprocess.run
-                            # blocks). Run them in a worker thread so a long bash
-                            # call doesn't freeze the event loop -- otherwise the
-                            # shared loop stalls SSE heartbeats and every other
-                            # agent/subagent on it (issue #5).
-                            on_output = self._make_output_callback(tc.id)
-                            tool_result = await asyncio.to_thread(
-                                execute_tool, tool_name, args, self.working_dir,
-                                self.session_dir, self.all_additional_dirs,
-                                config=self.config, use_bwrap=self._use_bwrap,
-                                on_proc=self._register_proc, on_output=on_output)
-                            if "image" in tool_result and self.enable_vl:
-                                await self._append_image_user_message(tool_result["image"])
-
-                        # Handle permission request from tool
-                        if "permission" in tool_result:
-                            perm_path = tool_result["permission"]
-                            if self._subagent_type is not None and self._parent is not None:
-                                # Subagent: broadcast globally (parent + all
-                                # siblings) so the prompt reaches the user
-                                # regardless of which session they are viewing.
-                                await self._parent._broadcast_subagent_permission(
-                                    self, perm_path, tool_name, tool_result["result"]
-                                )
-                            else:
-                                # Main session: fan out to all subagents too.
-                                await self._broadcast_to_children({
-                                    "type": "permission_request",
-                                    "session": self.name,
-                                    "path": perm_path,
-                                    "tool": tool_name,
-                                    "message": tool_result["result"],
-                                })
-                            self._permission_event.clear()
-                            await self._permission_event.wait()
-                            if self._permission_approved:
-                                # The frontend also calls addDir (persisting to
-                                # session.json); set_additional_dirs dedupes so
-                                # the approved path is never listed twice.
-                                self._add_additional_dir(perm_path)
-                                # Retry the tool with updated additional_dirs
-                                on_output = self._make_output_callback(tc.id)
-                                tool_result = await asyncio.to_thread(
-                                    execute_tool, tool_name, args, self.working_dir,
-                                    self.session_dir, self.all_additional_dirs,
-                                    config=self.config, use_bwrap=self._use_bwrap,
-                                    on_proc=self._register_proc, on_output=on_output)
-                                if "image" in tool_result and self.enable_vl:
-                                    await self._append_image_user_message(tool_result["image"])
-                            # else: keep original error result
-
-                        if tool_result.get("sleeping"):
-                            # Suspension armed: no result yet. The deferred
-                            # result is inserted into this batch's ToolResults
-                            # entry when the session wakes (timer, /wake, or a
-                            # user interrupt), so the model sees the whole
-                            # batch's results together. No tool_result event
-                            # either -- the entry stays pending, which is the
-                            # frontend's "suspended" visual.
-                            continue
-
-                        result_event: dict[str, Any] = {"type": "tool_result", "tool": tool_name, "result": tool_result["result"], "tool_call_id": tc.id}
-                        if "diff" in tool_result:
-                            result_event["diff"] = tool_result["diff"]
-                        await self._send_stream_event(result_event)
-
-                        # A tool that can write may have changed the workspace
-                        # (bash most of all: the model loves editing files from
-                        # a script). Tell the UI to reload the file tree.
-                        if tool_name not in NON_WRITING_TOOLS:
-                            await self._emit_fs_changed(tool_name)
-
-                        # The result goes into the ToolResults entry right
-                        # after the model (created on first result, before any
-                        # steering user appended meanwhile), so a steering
-                        # message can never land between the tool_calls and
-                        # their results.
-                        self.history.insert_result(ToolResult(
-                            tool_call_id=tc.id,
-                            content=tool_result["result"],
-                            diff=tool_result.get("diff"),
-                        ))
-                        if tool_result.get("wi_closed"):
-                            # The work item is closed: the rest of the batch
-                            # still finishes (its results are persisted with
-                            # this one), but no further upstream request is
-                            # made -- the scheduler owns what happens next.
-                            wi_closed = True
-
+                    outcome = await self.tool_runner.run_batch(model)
+                    closed_work_item = outcome.closed_work_item
                 else:
                     self.history.save()
                     current_model_persisted = True
 
-                if wi_closed:
+                if closed_work_item:
                     # A closed WI ends this run without another model turn.
                     self._final_state = "completed"
                     self._final_result = "work item closed"
                     break
 
                 # ── compaction handling after the turn ──
-                if self._need_compact and model.tool_calls:
+                if self.need_compact and model.tool_calls:
                     # The model called tools during the compaction turn despite
                     # the prompt; they were intercepted above (no side effects).
                     # Do not finalize with an empty/partial summary -- loop
                     # again so the model, now seeing the interception results,
                     # retries with a text-only handoff summary.
                     pass
-                elif self._need_compact:
+                elif self.need_compact:
                     # This was the compaction turn and the model produced a
                     # text-only handoff summary. Rebuild the context (marker +
                     # fresh system + compact_summary), then re-append any
@@ -1587,10 +907,10 @@ class Agent:
                         user_seq = self._count_user_messages()
                         user = UserMessage(s)
                         self.history.append(user)
-                        await self._send_stream_event({"type": "user", "id": user._id, "text": s, "user_seq": user_seq})
-                    self._persist_token_count()
+                        await self.send_stream_event({"type": "user", "id": user._id, "text": s, "user_seq": user_seq})
+                    self.state.persist_token_count(self._token_count)
                     await self._broker.commit(len(self.history.raw))
-                    await self._send_stream_event({"type": "compact"})
+                    await self.send_stream_event({"type": "compact"})
                 elif should_compact(self):
                     # Token threshold exceeded: request a compaction turn next.
                     # The compact prompt is a marked user message -- it combines
@@ -1599,12 +919,12 @@ class Agent:
                     # intercepted). Steering that arrives during the compact
                     # turn is re-appended past the marker by _finalize_compaction
                     # so it is not lost.
-                    self._need_compact = True
+                    self.need_compact = True
                     prompt = build_compact_prompt(self)
                     user_seq = self._count_user_messages()
                     user = UserMessage(prompt, is_compact_prompt=True)
                     self.history.append(user)
-                    await self._send_stream_event({"type": "user", "id": user._id, "text": prompt, "user_seq": user_seq})
+                    await self.send_stream_event({"type": "user", "id": user._id, "text": prompt, "user_seq": user_seq})
                 elif not model.tool_calls:
                     # Plain-text final turn, nothing pending: the run completes.
                     self._final_state = "completed"
@@ -1614,7 +934,7 @@ class Agent:
             # Emit ``done`` only for a completed run (an error/interrupt path
             # has already emitted its own terminal event).
             if self._final_state == "completed":
-                await self._send_stream_event({"type": "done"})
+                await self.send_stream_event({"type": "done"})
 
         except asyncio.CancelledError:
             if self._interrupted:
@@ -1650,21 +970,12 @@ class Agent:
                 except Exception as e:
                     self._final_state = "error"
                     self._final_result = f"interrupt summary failed: {e}"
-                    await self._send_stream_event({"type": "error", "text": self._final_result})
+                    await self.send_stream_event({"type": "error", "text": self._final_result})
                 return
             # Hard cancel: salvage partial output from the in-flight turn.
             self._final_state = "error"
             self._final_result = "cancelled"
-            # A cancel during the sleeping turn (its batch still executing)
-            # must also drop the armed suspension: _patch_dangling below
-            # fills "[interrupted]" for the unanswered sleep call, and a
-            # stale timer would otherwise wake a session whose history says
-            # the sleep was interrupted.
-            if self._sleeping_until is not None:
-                self._sleeping_until = None
-                if self._timer_service is not None:
-                    self._timer_service.cancel(self.name)
-                await self._send_stream_event({"type": "sleep_end", "session": self.name})
+            await self.sleep.on_hard_cancel()
             # Propagate cancellation to running subagents (hard stop, no summary).
             for c in list(self._children):
                 if c._task and not c._task.done():
@@ -1687,7 +998,7 @@ class Agent:
                     self._log.warning("RUN cancelled (no partial output)")
             else:
                 self._log.warning("RUN cancelled")
-            await self._send_stream_event({"type": "cancelled"})
+            await self.send_stream_event({"type": "cancelled"})
             raise
         except Exception as e:
             msg = str(e)
@@ -1708,7 +1019,7 @@ class Agent:
             self._final_result = msg
             self._log.exception("RUN error status=%s type=%s code=%s msg=%s",
                                 status_code, error_type, error_code, msg)
-            await self._send_stream_event({
+            await self.send_stream_event({
                 "type": "error",
                 "text": msg,
                 "status_code": status_code,
@@ -1716,10 +1027,8 @@ class Agent:
                 "error_code": error_code,
             })
         finally:
-            # A subagent's run has ended for any reason -> it is now sealed
-            # (view-only, no new input).
-            if self._subagent_type in ("explore", "general"):
-                self._sealed = True
+            # Some session kinds become view-only once their run is over.
+            self.on_run_finished()
             # The run is over regardless of how it ended; clear the running
             # flag (a safety net -- done/cancelled/error already set it) and
             # drop the task reference so is_running() is accurate.
@@ -1741,7 +1050,7 @@ class Agent:
         user_seq = self._count_user_messages()
         user = UserMessage(message)
         self.history.append(user)
-        await self._send_stream_event({"type": "user", "id": user._id, "text": message, "user_seq": user_seq})
+        await self.send_stream_event({"type": "user", "id": user._id, "text": message, "user_seq": user_seq})
 
     def add_user_message(self, message: str, images: list[Image] | None = None) -> UserMessage:
         user = UserMessage(message, images=images)
@@ -1760,13 +1069,14 @@ class Agent:
         reconnecting client) renders it consistently.
         """
         user_seq = self._count_user_messages()
-        # Auto-title the session from the first user message (first 50 chars).
-        # Subagents carry a description instead and are never auto-titled.
-        if user_seq == 0 and self._subagent_type is None:
-            self._maybe_auto_title(message)
+        # Let the session kind decide what its first user message means (the
+        # primary session auto-titles itself from it; subagents carry a
+        # description instead).
+        if user_seq == 0:
+            self.on_first_user_message(message)
         user = self.add_user_message(message, images=images)
         self._broker.set_running(True)
-        await self._send_stream_event({
+        await self.send_stream_event({
             "type": "user",
             "id": user._id,
             "text": message,
@@ -1781,7 +1091,7 @@ class Agent:
             self.history.raw,
             self._token_count,
             self.max_context_tokens,
-            [str(d) for d in self._additional_dirs],
+            [str(d) for d in self.state.additional_dirs],
         )
         # Expand the committed typed messages into the flat role-based dict list
         # the frontend expects (a ModelMessage unfolds into its assistant
@@ -1789,17 +1099,15 @@ class Agent:
         snapshot["history"] = [
             d for m in snapshot["history"] for d in m.to_frontend_dicts()
         ]
-        snapshot["is_subagent"] = self._subagent_type is not None
+        snapshot.update(self.session_snapshot())
         snapshot["kind"] = self.kind
         snapshot["sealed"] = self._sealed
-        snapshot["subagent_type"] = self._subagent_type
-        snapshot["description"] = self._description
         snapshot["enable_vl"] = self.enable_vl
         # Global config grants are session-independent; the sidebar shows
         # them in gray with no remove button. Project secondary dirs are
         # managed in the project configuration panel, also not removable here.
-        snapshot["global_dirs"] = [str(d) for d in self._global_dirs]
-        snapshot["project_dirs"] = [str(d) for d in self._project_dirs]
+        snapshot["global_dirs"] = [str(d) for d in self.state.global_dirs]
+        snapshot["project_dirs"] = [str(d) for d in self.state.project_dirs]
         snapshot["is_running"] = self.is_running()
         return q, snapshot
 
@@ -1812,7 +1120,7 @@ class Agent:
         Web mode keeps agents alive for the process lifetime, so this is only
         needed by the CLI, which owns a single short-lived agent.
         """
-        await self._http.aclose()
+        await self.model_client.aclose()
 
     def cancel(self):
         self._kill_current_proc()
@@ -1839,211 +1147,19 @@ class Agent:
         self._task = None
         self._broker.set_running(False)
 
-    # ── subagent spawning ────────────────────────────────────────────────
-
-    def _create_child(self, subagent_type: str, description: str, prompt: str) -> Agent:
-        """Build a child Agent for one subtask (does not start it)."""
-        child_name = uuid.uuid4().hex
-        child_dir = self.session_dir.parent / child_name
-        child_dir.mkdir(parents=True, exist_ok=True)
-        info = {
-            "name": child_name,
-            "working_dir": str(self.working_dir),
-            "parent_session": self.name,
-            "subagent_type": subagent_type,
-            "description": description,
-            "depth": self._depth + 1,
-            "additional_dirs": [str(d) for d in self._additional_dirs],
-            "model": self._model_name,
-            "use_bwrap": self._use_bwrap,
-            "created_at": time.time(),
-        }
-        project_id = self._session_project_id()
-        if project_id:
-            info["project_id"] = project_id
-        write_json_atomic(child_dir / "session.json", info)
-        child = Agent(
-            name=child_name,
-            working_dir=str(self.working_dir),
-            session_dir=child_dir,
-            config=self.config,
-            subagent_type=subagent_type,
-            description=description,
-            registry=self._registry,
-            parent=self,
-            depth=self._depth + 1,
-            model_name=self._model_name,
-            use_bwrap=self._use_bwrap,
-            limiter=self._limiter,
-        )
-        child.set_additional_dirs([str(d) for d in self._additional_dirs])
-        child.add_user_message(prompt)
-        child._initial_prompt = prompt
-        if self._registry is not None:
-            self._registry[child_name] = child
-        return child
-
-    async def _run_as_subagent(self) -> None:
-        """Mark running, emit the initial prompt as a user event, then run.
-
-        Each subagent runs as its own asyncio task so it can be steered or
-        interrupted/cancelled independently.
-        """
-        self._broker.set_running(True)
-        await self._send_stream_event({"type": "user", "text": self._initial_prompt, "user_seq": 0})
-        await self.run()
-
     # ── timers (sleep_until) ───────────────────────────────────────────────
 
-    async def _run_sleep_tool(self, args: dict) -> dict[str, Any]:
-        """Suspend this session until a target time (virtual sleep_until tool).
-
-        Registers the suspension with the TimerService (persisted to the
-        session's session.json) and arms ``_sleeping_until`` -- the run loop
-        breaks on it once this turn's tool calls are done. No tool result is
-        produced here: it is deferred until the session wakes (timer, /wake,
-        or a user interrupt) and inserted into the batch's ToolResults then
-        (``_deliver_sleep_results``), so from the model's view sleep_until is
-        just an ordinary tool whose result takes until the wake-up to arrive.
-        """
-        if self._timer_service is None:
-            return {"result": "Error: sleep_until is only available for server sessions."}
-        wake_at, err = parse_sleep_until(str(args.get("until") or ""))
-        if err is not None:
-            return {"result": err}
-        self._timer_service.register(self.name, wake_at)
-        self._sleeping_until = wake_at
-        await self._send_stream_event({
-            "type": "sleep_start",
-            "session": self.name,
-            "until": wake_at,
-        })
-        # Sentinel for the tool loop: skip the result event and the
-        # ToolResults insert for this call.
-        return {"sleeping": True}
-
-    async def _deliver_sleep_results(self, wake_at: float | None, reason: str) -> None:
-        """Deliver the deferred sleep_until results (insert + stream events).
-
-        The sleeping batch's sibling results are already in history; only the
-        sleep_until call(s) lack theirs. Find them on the last model message
-        carrying unanswered sleep calls -- scanning history instead of
-        keeping in-memory ids also covers an agent restored from disk -- and
-        extend the existing ToolResults entry, so the "ModelMessage +
-        ToolResults" shape and the results-before-users invariant stay
-        intact. A second sleep_until in the same batch never took effect
-        (the last one re-registered the target) and is marked superseded.
-        """
-        raw = self.history.raw
-        model = None
-        for m in raw:
-            if (
-                isinstance(m, ModelMessage)
-                and m.tool_calls
-                and any(tc.name == "sleep_until" for tc in m.tool_calls)
-            ):
-                model = m
-        if model is None:
-            return
-        entry = self.history.tool_results_of(model)
-        answered = {tr.tool_call_id for tr in entry.results} if entry else set()
-        pending = [
-            tc for tc in model.tool_calls
-            if tc.name == "sleep_until" and tc.id and tc.id not in answered
-        ]
-        if not pending:
-            return
-        texts = [SLEEP_SUPERSEDED] * (len(pending) - 1) + [reason]
-        for tc, text_reason in zip(pending, texts):
-            content = sleep_result_text(wake_at, text_reason)
-            self.history.insert_result(ToolResult(tool_call_id=tc.id, content=content), after=model)
-            await self._send_stream_event({
-                "type": "tool_result",
-                "tool": "sleep_until",
-                "result": content,
-                "tool_call_id": tc.id,
-            })
-
-    async def resume_from_sleep(self, wake_at: float, reason: str = SLEEP_WOKE) -> None:
-        """Wake a suspended session (timer tick or POST /wake).
-
-        The TimerService has already dropped its pending entry and the
-        session.json field. Deliver the deferred sleep results -- on time,
-        late, or early depending on the clock -- then start the run. No user
-        message is involved: the delivered results are the new input, and
-        the model sees the whole sleeping batch's results together.
-        """
-        # set_running must flip before the first await: between the
-        # TimerService's is_running check and here, an incoming /message must
-        # see the session as running (and ride as a steer) instead of
-        # starting a second run -- the same race-free shape start() relies
-        # on. A steer landing before the run task starts is picked up by the
-        # run loop's continuation check.
-        self._broker.set_running(True)
-        self._sleeping_until = None
-        await self._deliver_sleep_results(wake_at, reason)
-        await self._send_stream_event({"type": "sleep_end", "session": self.name})
-        self._task = asyncio.create_task(self.run())
+    async def resume_from_sleep(self, wake_at: float, reason: str = "wake") -> None:
+        """Wake a suspended session (timer tick or ``POST /wake``)."""
+        await self.sleep.wake(wake_at, reason)
 
     async def interrupt_sleep(self, wake_at: float) -> None:
-        """Stop-button interrupt of a suspension (no run starts).
+        """Stop-button interrupt of a suspension (no run starts)."""
+        await self.sleep.abort(wake_at)
 
-        Deliver the deferred results -- marked aborted -- and end the
-        suspension. Like any stopped tool call, the interrupted result just
-        sits in history: the model sees it on the next run, and the session
-        goes idle waiting for user input.
-        """
-        self._sleeping_until = None
-        await self._deliver_sleep_results(wake_at, SLEEP_ABORTED)
-        await self._send_stream_event({"type": "sleep_end", "session": self.name})
-
-    def _run_wbs_tool(self, args: dict) -> dict[str, Any]:
-        """Execute the ``wbs`` virtual tool for this session.
-
-        Runs synchronously: the store is a local SQLite database and every
-        sub-command is a single short transaction, so there is nothing to await.
-        """
-        from src.trilobite.wbs_tools import ToolContext, dispatch_json
-
-        if self._wbs_service is None:
-            return {"result": "Error: wbs is only available in server sessions."}
-        kind = "wbs" if self._wbs_role else "main"
-        context = ToolContext(
-            store=self._wbs_service.store,
-            kind=kind,
-            author=self.name,
-            project_id=self._session_project_id(),
-            lane=self._wbs_lane,
-            role=self._wbs_role,
-            owner_wi=self._wbs_owner_wi,
-            current_wi=self._wbs_current_wi,
-            on_wi_closed=getattr(self._wbs_service, "on_wi_closed", None),
-            tmp_dir=session_tmp_dir(self.session_dir),
-        )
-        return dispatch_json(context, args)
-
-    def _session_project_id(self) -> str | None:
-        """The project this session belongs to, read fresh from ``session.json``.
-
-        Read on demand rather than cached: the user can move a session into a
-        project while a run is in flight, and the next ``wbs create`` should
-        follow.
-        """
-        session_json = self.session_dir / "session.json"
-        try:
-            return json.loads(session_json.read_text()).get("project_id")
-        except Exception:
-            return None
-
-    def _load_project(self) -> None:
-        """Load the session's project name and secondary dirs from projects.json."""
-        self._project_name = None
-        self._project_dirs = []
-        project = get_project(self.session_dir.parent, self._session_project_id())
-        if project is None:
-            return
-        self._project_name = project.get("name")
-        self._project_dirs = project_additional_dirs(project)
+    def session_project_id(self) -> str | None:
+        """The project this session belongs to (see :meth:`SessionState.project_id`)."""
+        return self.state.project_id()
 
     def reload_project(self) -> None:
         """Re-read the session's project (name + secondary dirs) from disk.
@@ -2051,98 +1167,9 @@ class Agent:
         Called when the session moves to another project or the project's
         configuration changes; live subagents follow the new grants.
         """
-        self._load_project()
+        self.state.load_project()
         for c in list(self._children):
-            c.set_project_dirs([str(d) for d in self._project_dirs])
-
-    async def _run_subagents(self, args: dict) -> dict[str, Any]:
-        """Spawn one or more subagents in parallel, gather their results."""
-        # Strict schema validation (pydantic TaskSpec, see tool_call.py):
-        # invalid entries are rejected with a precise error message echoed
-        # back to the model, valid entries still run.
-        if not isinstance(args, dict):
-            args = {}
-        specs, spec_errors = validate_task_specs(args.get("tasks"))
-        errors = [_task_param_error(m) for m in spec_errors]
-        if not specs:
-            # Nothing valid to spawn: fail the whole call so the model gets a
-            # single clear error instead of an empty subagent run.
-            return {"result": _task_param_error(
-                "no valid subagent in 'tasks' -- nothing was spawned:\n"
-                + "\n".join(spec_errors)
-            )}
-
-        children: list[Agent] = []
-        for i, spec in enumerate(specs):
-            desc, stype, prompt = spec.description, spec.subagent_type, spec.prompt
-            if self._depth >= 1:
-                errors.append(_task_param_error(
-                    f"tasks[{i}] ({desc}): subagent nesting limit reached"
-                ))
-                continue
-            children.append(self._create_child(stype, desc, prompt))
-
-        if not children:
-            # Nothing valid to spawn: fail the whole call so the model gets a
-            # single clear error instead of an empty subagent run.
-            return {"result": _task_param_error(
-                "no valid subagent in 'tasks' -- nothing was spawned:\n"
-                + "\n".join(errors)
-            )}
-
-        await self._send_stream_event({
-            "type": "subagents",
-            "parent": self.name,
-            "children": [
-                {"session": c.name, "type": c._subagent_type, "description": c._description, "state": "running"}
-                for c in children
-            ],
-        })
-
-        async def _run_and_announce(c: Agent) -> None:
-            """Run a child subagent, then emit its terminal state immediately.
-
-            Emitting per-child (rather than after ``gather`` returns) lets the
-            task bubble update each subagent row as it finishes, instead of all
-            at once when the last one completes.
-            """
-            await c._run_as_subagent()
-            await self._send_stream_event(
-                {"type": "subagent_state", "session": c.name, "state": c._final_state}
-            )
-
-        self._children = children
-        # Hand our own quota slot back while waiting for the children: they are
-        # auto sessions too, and a parent that kept its slot while waiting would
-        # deadlock once every slot belongs to a waiting parent.
-        yielded = False
-        if self._limiter is not None and self._auto_slot_held:
-            self._limiter.yield_slot()
-            self._auto_slot_held = False
-            yielded = True
-        try:
-            tasks = [asyncio.create_task(_run_and_announce(c)) for c in children]
-            await asyncio.gather(*tasks, return_exceptions=True)
-        finally:
-            if yielded and self._limiter is not None:
-                await self._limiter.acquire()
-                self._auto_slot_held = True
-        self._children = []
-
-        parts: list[str] = []
-        for c in children:
-            state = c._final_state
-            text = c._final_result
-            parts.append(
-                f'<subagent session="{c.name}" type="{c._subagent_type}" '
-                f'description="{c._description}" state="{state}">\n'
-                f"<result>{text}</result>\n</subagent>"
-            )
-
-        body = "\n".join(parts)
-        if errors:
-            body = "\n".join(errors) + "\n" + body
-        return {"result": f"<task_result>\n{body}\n</task_result>"}
+            c.set_project_dirs([str(d) for d in self.state.project_dirs])
 
     def _format_partial_bash_output(self, tool_call_id: str, args: dict) -> str | None:
         """Reconstruct the partial output streamed so far for a bash call.
@@ -2240,8 +1267,8 @@ class Agent:
         summary_prompt = "你被中断了。请简明总结你目前的发现/进展，然后停止。"
         user = UserMessage(summary_prompt)
         self.history.append(user)
-        await self._send_stream_event({"type": "user", "id": user._id, "text": summary_prompt, "user_seq": self._count_user_messages() - 1})
-        await self._send_stream_event({"type": "turn"})
+        await self.send_stream_event({"type": "user", "id": user._id, "text": summary_prompt, "user_seq": self._count_user_messages() - 1})
+        await self.send_stream_event({"type": "turn"})
         messages = self.history.get_api_messages(
             image_dir=self.session_dir / "images",
             enable_vl=self.enable_vl,
@@ -2258,33 +1285,28 @@ class Agent:
         self.history.close_model()
         self._final_state = "interrupted"
         self._final_result = model.content
-        await self._send_stream_event({"type": "interrupted"})
+        await self.send_stream_event({"type": "interrupted"})
 
-    async def _emit_fs_changed(self, tool_name: str) -> None:
+    async def emit_fs_changed(self, tool_name: str) -> None:
         """Announce that the workspace may have changed.
 
         The frontend reloads the sidebar's "Session files" tree and the file
-        manager's open file on this. Subagents share the parent's workspace,
-        so the announcement goes to the parent session (and, via it, to the
-        other children) -- otherwise a subagent editing files would only
-        refresh its own stream, which has no tree.
+        manager's open file on this. A subagent shares the parent's workspace
+        and has no tree of its own, so it overrides this to route the
+        announcement through the parent (see :class:`SubagentAgent`).
         """
-        event = {"type": "fs_changed", "session": self.name, "tool": tool_name}
-        parent = self._parent if self._subagent_type is not None else None
-        if parent is None:
-            await self._send_stream_event(event)
-        else:
-            await parent._broadcast_to_children(event)
+        await self.send_stream_event(
+            {"type": "fs_changed", "session": self.name, "tool": tool_name}
+        )
 
-    async def _broadcast_to_children(self, event: dict) -> None:
+    async def broadcast_to_children(self, event: dict) -> None:
         """Send an event to this agent's own stream and, for the main session,
         to all its running children. Used for the main session's own approval
         requests (permission) so the prompt is visible no matter which session
         the user is currently viewing."""
-        await self._send_stream_event(event)
-        if self._subagent_type is None:
-            for c in list(self._children):
-                await c._send_stream_event(event)
+        await self.send_stream_event(event)
+        for c in list(self._children):
+            await c.send_stream_event(event)
 
     async def _broadcast_subagent_permission(self, child: Agent, path: str, tool: str, message: str) -> None:
         """Fan a subagent's permission request to the parent and all running
@@ -2293,15 +1315,15 @@ class Agent:
         event = {
             "type": "subagent_permission_request",
             "child_session": child.name,
-            "child_type": child._subagent_type,
-            "child_description": child._description,
+            "child_type": child.subagent_type,
+            "child_description": child.description,
             "path": path,
             "tool": tool,
             "message": message,
         }
-        await self._send_stream_event(event)
+        await self.send_stream_event(event)
         for c in list(self._children):
-            await c._send_stream_event(event)
+            await c.send_stream_event(event)
 
     async def revert(
         self,
@@ -2353,7 +1375,7 @@ class Agent:
         target.content = message
         target.images = final_images
         self.history.save()
-        await self._send_stream_event({
+        await self.send_stream_event({
             "type": "user_edit",
             "message_id": message_id,
             "text": message,

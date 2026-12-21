@@ -64,7 +64,8 @@ default_vl_model: ""                    # 预留字段，暂未使用
 | 文件 | 说明 |
 |------|------|
 | `src/trilobite/config.py` | `Model` 定义、`load_models`/`get_model`/`get_default_model_name` |
-| `src/trilobite/agent.py` | `apply_model`、`_build_system_prompt`、模型参数生效与请求体构造 |
+| `src/trilobite/model_client.py` | `ModelClient.apply_model`、模型参数生效与请求体构造 |
+| `src/trilobite/agent.py` | `Agent.apply_model`（转调 model client + 重建 system prompt）、`_build_system_prompt`（VLM 段随 `enable_vl` 重算） |
 | `src/trilobite/server.py` | `/api/models`、`PUT /api/sessions/{name}/model`、session 信息携带模型名 |
 | `frontend/src/components/SessionSidebar.vue` | 侧边栏 model 行 + Model Conf 弹窗 |
 | `frontend/src/store.ts` / `api.ts` | 模型列表加载、`selectModel` 动作 |
