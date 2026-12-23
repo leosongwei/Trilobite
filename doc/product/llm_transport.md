@@ -74,7 +74,7 @@ chunk.usage.total_tokens
 
 低质量服务商存在两类典型故障：**请求级失败**（任意 HTTP 错误，如 503/429/4xx）和 **流中途断开**（未收到 `[DONE]` 标记、也没有 finish reason 就关闭连接——思维链刚生成一半或工具调用片段刚发出即断）。二者统一为同一个重试机制：
 
-* **统一异常** `_StreamAttemptError`：`_chat_completion_stream` 把一切失败归一为该异常（HTTP 错误带状态码、传输错误带简短标签、流无完成信号即断开抛「connection closed」），回合层不再关心具体失败种类。
+* **统一异常** `StreamAttemptError`：`chat_completion_stream` 把一切失败归一为该异常（HTTP 错误带状态码、传输错误带简短标签、流无完成信号即断开抛「connection closed」），回合层不再关心具体失败种类。
 * **丢弃部分输出**：失败回合的 `model` 消息从未落盘（`append_model(persist=False)`），重试前清空其思维链/正文/工具调用片段并从 history 移除，**重发完全相同的请求**（复用回合开始时快照的 `messages`，保证重放一致、前缀缓存命中）。
 * **验收条件（finish_reason ↔ 输出一致性）**：`finish_reason` 是服务商对"这个回合装了什么"的**唯一权威声明**，输出物必须与声明相符（与 openai SDK 语义一致：done 事件以 finish 为准触发、`length`/`content_filter` 视为无效完成）。不一致即作废重试，**`length` 截断除外——它是确定性失败**（重发相同请求、相同 `max_tokens` 必然再次截断），不浪费重试预算，直接报错：
 
@@ -157,5 +157,7 @@ chunk.usage.total_tokens
 
 | 文件 | 内容 |
 |---|---|
-| `src/trilobite/agent.py` | `Agent.chat_completion()`、`_chat_completion_stream()`、`_generate_session_id()` |
+| `src/trilobite/llm_transport.py` | `chat_completion_stream()`、`build_request_headers()`、chunk 数据类、`StreamAttemptError` |
+| `src/trilobite/model_client.py` | `ModelClient.chat_completion()`、`stream_turn()`（重试门 + `finish_reason` 校验）、`_drain_stream()`、`apply_model()` |
+| `src/trilobite/agent.py` | `_generate_session_id()`；`Agent._stream_turn()` 转调 `ModelClient.stream_turn` |
 | `src/trilobite/compaction.py` | 通过 `agent.chat_completion(stream=False)` 做摘要 |

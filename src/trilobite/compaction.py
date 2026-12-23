@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 def should_compact(agent: Agent) -> bool:
     """Decide whether the context is large enough to warrant compaction.
 
-    The only measure used is ``_token_count``: the real prompt size reported by
+    The only measure used is ``token_count``: the real prompt size reported by
     the last API response. Estimated token counts are not consulted -- local
     estimates drift from the provider's own accounting (most dramatically for
     images, whose cost depends on the provider's resizing, not on the payload
@@ -20,10 +20,10 @@ def should_compact(agent: Agent) -> bool:
     image. The cost of that fidelity is one turn of lag: whatever is appended
     after the last response is measured by the next response.
     """
-    if not agent._token_count:
+    if not agent.token_count:
         return False
     threshold = int(agent.max_context_tokens * agent.compaction_trigger_ratio)
-    return agent._token_count >= threshold
+    return agent.token_count >= threshold
 
 
 def build_compact_prompt(agent: Agent) -> str:

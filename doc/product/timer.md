@@ -59,9 +59,9 @@
 
 1. 解析校验 `until`，得到 `wake_at`（epoch 秒）。
 2. 调 `TimerService.register(session_name, wake_at)`：写入 `session.json` 的 `sleep_until` 字段（读-改-写，保留其他字段），并登记内存 pending 表。
-3. 置 `agent._sleeping_until = wake_at`，发 `sleep_start` SSE 事件 `{session, until}`。
+3. 置 `agent.sleep.until = wake_at`（`SleepController`），发 `sleep_start` SSE 事件 `{session, until}`。
 4. 向工具循环返回 sleeping 标记：该调用跳过结果事件与结果落盘（兄弟调用照常即时落盘）。
-5. run 循环顶部检测到 `_sleeping_until` 即 break，run 正常收尾（`done` 事件）。`_pending_tool_results` 标志**保留**——它是唤醒后继续循环的驱动之一。
+5. run 循环顶部 `SleepController.gate()` 报告挂起中即 break，run 正常收尾（`done` 事件）。`_pending_tool_results` 标志**保留**——它是唤醒后继续循环的驱动之一。
 
 每 session 同时至多一个挂起；同一轮里第二次调用 `sleep_until` 重新 register（后设目标生效），先前的调用在唤醒时标注 superseded。
 
@@ -145,7 +145,7 @@ CLI 的会话都跑在本地服务器里（`-t` / `-c` 都是服务器的客户�
 1. **`src/trilobite/timer.py`**：`TimerService`——pending 表 + tick 循环 + `load_all`/`register`/`cancel`/`remove_session`/`is_sleeping`/`sleep_until`/`wake`/`abort`/`_do_wake`；`parse_sleep_until` 时间解析；`sleep_result_text` 延迟结果文案（原因 × 时钟判定）；`session.json` 的 `sleep_until` 字段读-改-写。
 2. **`src/trilobite/tool_call.py`**：`SLEEP_UNTIL_DEF`（虚拟工具定义，描述含执行顺序与打断语义）。
 3. **`src/trilobite/permission.py`**：主 agent permission 暴露并放行 `sleep_until`。
-4. **`src/trilobite/agent.py`**：`timer_service` 构造参数、`_sleeping_until` 状态、工具循环的批尾重排与 sleeping 分支（跳过结果落盘）、run 循环顶部的挂起 break 与批内取消、run 序言的用户打断路径、`_deliver_sleep_results`（历史扫描 + ToolResults 插入 + 事件）、`resume_from_sleep`（唤醒 run 入口）、硬取消路径的挂起清理。
+4. **`src/trilobite/agent_sleep.py`**：`SleepController`——`until` 状态、`arm`（布防 + `sleep_start`）、`deliver`（历史扫描 + ToolResults 插入 + 事件）、run 序言的用户打断 `on_run_start`、循环闸门 `gate`、硬取消清理 `on_hard_cancel`、`wake`/`abort`；`src/trilobite/agent.py` 提供 `timer_service` 构造参数与 `resume_from_sleep`/`interrupt_sleep` 入口；`src/trilobite/virtual_tools.py` 的 `SleepUntilTool` 是那个虚拟工具；批尾重排与 sleeping 哨兵在 `src/trilobite/agent_tools.py`。
 5. **`src/trilobite/prompts.py`**：system prompt 的 timer 段（延迟结果语义、批尾执行、打断后自决再睡）。
 6. **`src/trilobite/server.py`**：TimerService 装配（startup `load_all`+`start`）、`GET /api/sessions` 的 `has_sleep`/`sleep_until`、`POST /wake`、`/interrupt` 的挂起 abort 分支、`/revert` 取消挂起、删除 session 级联。
 7. **`src/trilobite/cli.py`**：不注入 TimerService（`sleep_until` 报错路径）。

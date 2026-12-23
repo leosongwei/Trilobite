@@ -127,7 +127,7 @@ Subagent 是一个**角色**（role）--这是 `permission.py` 已确立的分�
 
 - 同一次 `task` 调用的多个子 agent 用 `asyncio.gather` 并发运行。
 - `gather` 等待**全部**子 agent 结束（正常完成 / 被中断 / 出错）后才返回。任意一个的失败或中断**不影响**其它继续跑。
-- `task` 是系统里第一个异步工具。`Agent` 工具派发处对 `task` 走 `await self._run_subagents(args)`；其余工具仍走同步 `execute_tool`（但在调用处用 `asyncio.to_thread` 丢到工作线程执行，避免 bash 的 `subprocess.run` 阻塞共享事件循环，详见 streaming.md）。不在 v1 把 `execute_tool` 整体异步化。
+- `task` 是系统里第一个异步工具。`ToolRunner` 对虚拟工具按名分派（`task` → `TaskTool` → `SubagentSpawner.run_task_batch`）；其余工具仍走同步 `execute_tool`（但在调用处用 `asyncio.to_thread` 丢到工作线程执行，避免 bash 的 `subprocess.run` 阻塞共享事件循环，详见 streaming.md）。不在 v1 把 `execute_tool` 整体异步化。
 
 ### 用户 steering 子 agent
 
@@ -170,13 +170,13 @@ Subagent 是一个**角色**（role）--这是 `permission.py` 已确立的分�
 中断（interrupt）和取消（cancel）都靠 `task.cancel()` 落地，都会在 run 里抛 `CancelledError`。两者**唯一**的区别是 `_interrupted` 标志：只有 `interrupt()` 会把它置真，`cancel()` 不碰它。run 的 `except CancelledError` 据此分流--`_interrupted` 真 -> 总结退出；`_interrupted` 假 -> 硬停（发 `cancelled`、不总结、向自己的子 agent 传播取消）。这就是"主 agent 停掉主会话时，子 agent 不做退出总结"的保证：主 agent 对子 agent 调的是 `cancel()`（`_interrupted` 保持假），子 agent 走硬停分支。
 
 - **子 agent 中断**：只影响该子 agent（产出总结后退出）；其它子 agent 不受影响，`gather` 照常等它们完成。
-- **主 agent 取消**（用户停掉主会话）：取消 `task` 工具的 `await`（`asyncio.gather` 被取消时会向其内部所有子 task 传播取消），且 `Agent.cancel()` 显式对每个运行中的子 agent 再发一次 `cancel()`。子 agent `_interrupted` 为假 -> 硬停、**不产出总结**。本次 `task` 调用整体作废、不回填结果（`_run_subagents` 来不及取子 agent 的 `_final_state`，因为 `gather` 抛了 `CancelledError`）。
+- **主 agent 取消**（用户停掉主会话）：取消 `task` 工具的 `await`（`asyncio.gather` 被取消时会向其内部所有子 task 传播取消），且 `Agent.cancel()` 显式对每个运行中的子 agent 再发一次 `cancel()`。子 agent `_interrupted` 为假 -> 硬停、**不产出总结**。本次 `task` 调用整体作废、不回填结果（`SubagentSpawner.run_task_batch` 来不及取子 agent 的 `_final_state`，因为 `gather` 抛了 `CancelledError`）。
 
 ### 边界情况
 
 - **主 agent 取消优先于子 agent 中断**：若某个子 agent 已被用户 interrupt、正在跑总结 turn，此时用户停掉主会话，取消信号会传到该子 agent，打断其总结 turn（`_summarize_and_exit` 内的 await 抛 `CancelledError`，被 `except CancelledError: raise` 透传），子 agent 硬停、**不完成总结**。主 agent 的取消语义始终更强。
 - **中断保留被中断 turn 的部分输出**：`CancelledError` 落在 LLM 流的 `async for chunk` 上时，本轮的 `ModelMessage` 已经 drain 开始时 append 进 history（未入盘），并已累积部分文本/思维链。interrupt 路径**保留**这个未 persist 的消息（有 think/content/tool_calls 时 `save()` 落盘，只有真正空时才 `remove()` 丢弃），半截思维链以 `{role: assistant, content: "", reasoning_content: "..."}` 进 history。投影给 API 时，无 tool_calls 且 content 为空的 turn 由 `_assistant_dict(for_api=True)` 把 content 替换成空格 `" "`（glm-5.2 会丢弃 content 为空串的 assistant 消息连同 reasoning，传空格才能继承半截推理；前端/存储仍保留真实空串）。若中断落在 tool 执行中途（消息已 persist），则保留，先 `_salvage_inflight_tool` 抢救在飞 bash 的部分输出（作为结果插入该模型的 `ToolResults` 条目），再由 `_patch_dangling_tool_calls` 兜底。
-- **中断极早期窗口**：`_run_as_subagent` 在 `set_running(True)` 后、进入 `run()` 前还发了一条 user 事件。若中断的 `cancel()` 恰好落在这个 await 上，`CancelledError` 不在 `run()` 的 try 内（还在 `_run_as_subagent` 里），子 agent 直接硬停、无总结。窗口极小（仅一条事件发送），可接受。
+- **中断极早期窗口**：`SubagentAgent.run_as_subagent` 在 `set_running(True)` 后、进入 `run()` 前还发了一条 user 事件。若中断的 `cancel()` 恰好落在这个 await 上，`CancelledError` 不在 `run()` 的 try 内（还在 `run_as_subagent` 里），子 agent 直接硬停、无总结。窗口极小（仅一条事件发送），可接受。
 - **总结 turn 自身失败**：中断后总结 turn 的 LLM 调用若抛异常（API 错误等），被 `except Exception` 兜住，子 agent 以 `state="error"` 退出（`_final_result` 记录失败原因），不向上抛、不拖垮父 agent 的 `gather`。
 
 ## 六、子 agent 权限请求（交互式、全局可见）
@@ -269,7 +269,7 @@ sessions/
   - 已结束（sealed）：**禁用输入框**（提示"该 subagent 已结束"），仅展示历史，可返回父会话。停止按钮随之隐藏。
   - 顶部 subagent-bar：显示角色标签、描述、返回父会话导航；sealed 后显示"finished (read-only)"。
 - **权限横幅**：`subagent_permission_request` 事件触发全局横幅（不论当前在哪个会话视图），写明子 agent 身份与请求路径，Approve/Deny。
-- `store.ts`：处理 `subagents` / `subagent_state` / `subagent_permission_request` 事件；维护会话树与各子 session 的 `isStreaming` / `sealed` 状态。`subagent_state` 在 `_run_subagents` 里由每个子 agent 的运行 wrapper 在其 `run()` 返回后**立即**发出（而非等 `gather` 全部结束再批量发），故 task 泡泡里每个子 agent 行随其完成逐个翻为终态。主会话收到 `done` / `cancelled` / `interrupted` 时，后端对运行中子 agent 的硬停不会发出 `subagent_state`（取消时 wrapper 的 `await c._run_as_subagent()` 抛 `CancelledError`，其后的发出语句不执行），故前端在此刻主动把仍 `running` 的子会话标记为停止（task 节点 state 置为 `completed`/`interrupted`、侧栏 `is_running` 置假），让侧栏即时反映中断而不必等下一次 session 轮询。
+- `store.ts`：处理 `subagents` / `subagent_state` / `subagent_permission_request` 事件；维护会话树与各子 session 的 `isStreaming` / `sealed` 状态。`subagent_state` 在 `SubagentSpawner.run_task_batch` 里由每个子 agent 的运行 wrapper 在其 `run()` 返回后**立即**发出（而非等 `gather` 全部结束再批量发），故 task 泡泡里每个子 agent 行随其完成逐个翻为终态。主会话收到 `done` / `cancelled` / `interrupted` 时，后端对运行中子 agent 的硬停不会发出 `subagent_state`（取消时 wrapper 的 `await c.run_as_subagent()` 抛 `CancelledError`，其后的发出语句不执行），故前端在此刻主动把仍 `running` 的子会话标记为停止（task 节点 state 置为 `completed`/`interrupted`、侧栏 `is_running` 置假），让侧栏即时反映中断而不必等下一次 session 轮询。
 
 ## 十、可选增强（待你拍板是否纳入 v1）
 
@@ -282,10 +282,10 @@ sessions/
 ## 十一、实现拆解（审核通过后执行）
 
 1. **`permission.py`**：主 agent permission（`PrimaryPermission`）的 `tool_names` 增加 `task`；新增 `TASK_TOOL_DEF` 工具定义常量（或 `TaskTool` 子类），由 permission 在 `filter_definitions` 里拼上。Explore/General 不变（天然不含 task）。
-2. **`agent.py`**：
-   - `__init__` 加 `registry`、`depth`、`parent_broker`、`_sealed` 参数/字段。
-   - 工具派发处加 `elif tool_name == "task": tool_result = await self._run_subagents(args)`，作为 `intercept` 之后的分支。
-   - 新增 `_run_subagents(args)`：校验、创建子 Agent（注入 prompt、permission、depth、registry、parent_broker）、`gather`、组装 `<task_result>`。
+2. **`agent_subagent.py` / `agent_spawn.py` / `virtual_tools.py`**：
+   - `SubagentAgent(Agent)`：角色提示词与权限（explore/general）、无虚拟工具、权限请求经父广播、`fs_changed` 经父广播、run 结束封口只读、`run_as_subagent()`。
+   - `SubagentSpawner`：`create_child`（子会话目录 + `session.json` + 子 `SubagentAgent` + 注册表）、`run_task_batch`（校验、单层嵌套限制、并行 `gather`、等待期间归还配额、组装 `<task_result>`）。
+   - `TaskTool`（`virtual_tools.py`）：`task` 虚拟工具，按名注册进 `ToolRunner`。
    - 新增 `interrupt()`：置 `_interrupted` 标志 + kill bash 进程组 + **cancel 当前 run task**（立刻中断 LLM 流/工具）；run 的 `except CancelledError` 检测 `_interrupted` 为真则 `uncancel` + 保留半截思维链 + 抢救在飞 bash 部分输出 + 补齐 dangling tool_calls + 做总结 turn，结束置 `_sealed`。`_interrupted` 为假（主 agent 取消）则硬停不总结（同样保留半截输出 + 抢救 bash）。
    - 子 agent 权限请求：复用 `_permission_event`；触发时经 `parent_broker` 由父 agent fan-out `subagent_permission_request` 到父 + 所有兄弟 broker。
    - run 结束（任何原因）置 `_sealed = True`。

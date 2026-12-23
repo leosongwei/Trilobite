@@ -20,6 +20,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from src.trilobite.agent import Agent
+from src.trilobite.agent_primary import PrimaryAgent
+from src.trilobite.agent_subagent import SubagentAgent
+from src.trilobite.agent_wbs import WbsAgent
 from src.trilobite.config import (
     AUTH_COOKIE,
     DEFAULT_MAX_CONTEXT_TOKENS,
@@ -383,7 +386,7 @@ async def list_sessions():
                     agent = agents.get(sd.name)
                     info["is_running"] = agent.is_running() if agent else False
                     info["history_length"] = len(agent.history) if agent else 0
-                    info["model"] = agent._model_name if agent else resolve_model_name(config, info.get("model"))
+                    info["model"] = agent.model_name if agent else resolve_model_name(config, info.get("model"))
                     info["sealed"] = agent.is_sealed() if agent else bool(info.get("subagent_type"))
                     # WBS lane sessions show their lane/role badge and the WI
                     # they are working on in the sidebar and the top banner;
@@ -405,6 +408,63 @@ async def list_sessions():
                 except Exception:
                     pass
     return result
+
+
+def create_agent(
+    *,
+    name: str,
+    working_dir: str,
+    session_dir: Path,
+    config: dict,
+    session_id: str | None = None,
+    subagent_type: str | None = None,
+    description: str | None = None,
+    wbs_role: str | None = None,
+    wbs_lane: str | None = None,
+    wbs_owner_wi: int | None = None,
+    timer_service: Any = None,
+    **kwargs: Any,
+) -> Agent:
+    """Build the concrete :class:`Agent` subclass a session's kind calls for.
+
+    The kind is decided here, once per construction: a session carrying a
+    ``subagent_type`` is a subagent (spawned or restored from disk), one
+    carrying a ``wbs_role`` is a WBS lane session, anything else is a primary
+    session. A WBS lane session never gets a timer service: the scheduler owns
+    the clock.
+    """
+    if subagent_type:
+        return SubagentAgent(
+            name=name,
+            working_dir=working_dir,
+            session_dir=session_dir,
+            config=config,
+            session_id=session_id,
+            subagent_type=subagent_type,
+            description=description,
+            **kwargs,
+        )
+    if wbs_role:
+        return WbsAgent(
+            name=name,
+            working_dir=working_dir,
+            session_dir=session_dir,
+            config=config,
+            session_id=session_id,
+            wbs_role=wbs_role,
+            wbs_lane=wbs_lane,
+            wbs_owner_wi=wbs_owner_wi,
+            **kwargs,
+        )
+    return PrimaryAgent(
+        name=name,
+        working_dir=working_dir,
+        session_dir=session_dir,
+        config=config,
+        session_id=session_id,
+        timer_service=timer_service,
+        **kwargs,
+    )
 
 
 def create_session_internal(
@@ -447,7 +507,7 @@ def create_session_internal(
         info["titled"] = True
     write_json_atomic(session_dir / "session.json", info)
 
-    agent = Agent(
+    agent = create_agent(
         name=session_id,
         working_dir=str(working_dir),
         session_dir=session_dir,
@@ -809,7 +869,7 @@ def _get_or_create_agent(name: str) -> Agent:
     if subagent_type:
         # A subagent session restored from disk: rebuild as a sealed, view-only
         # agent (its run is long over; it cannot accept new input).
-        agent = Agent(
+        agent = create_agent(
             name=name,
             working_dir=info["working_dir"],
             session_dir=session_dir,
@@ -828,14 +888,14 @@ def _get_or_create_agent(name: str) -> Agent:
         agents[name] = agent
         return agent
     wbs_role = info.get("wbs_role")
-    agent = Agent(
+    agent = create_agent(
         name=name,
         working_dir=info["working_dir"],
         session_dir=session_dir,
         config=config,
         session_id=info.get("session_id"),
         registry=agents,
-        timer_service=timer_service if not wbs_role else None,
+        timer_service=timer_service,
         model_name=info.get("model"),
         use_bwrap=info.get("use_bwrap", True),
         wbs_role=wbs_role,
@@ -899,7 +959,7 @@ async def revert_message(name: str, req: RevertRequest):
     # wake result would otherwise land in a context that no longer matches
     # what the model asked to sleep on. (The sleeping turn is the last
     # turn, so any revert point truncates it away entirely.)
-    agent._sleeping_until = None
+    agent.sleep.until = None
     if timer_service is not None and timer_service.is_sleeping(name):
         timer_service.cancel(name)
     new_images: list[Image] = []
@@ -960,7 +1020,7 @@ async def fork_session(name: str, req: ForkRequest):
         "working_dir": src_info.get("working_dir", str(Path.cwd())),
         "additional_dirs": src_info.get("additional_dirs", []),
         "use_bwrap": src_info.get("use_bwrap", True),
-        "model": src._model_name,
+        "model": src.model_name,
         "titled": True,
         "created_at": time.time(),
     }
@@ -995,7 +1055,7 @@ async def fork_session(name: str, req: ForkRequest):
             if f.is_file():
                 (dst_images / fn).write_bytes(f.read_bytes())
 
-    agent = Agent(
+    agent = create_agent(
         name=session_id,
         working_dir=info["working_dir"],
         session_dir=session_dir,
@@ -1186,12 +1246,12 @@ async def get_session_info(name: str):
         "name": name,
         "working_dir": str(agent.working_dir),
         "is_running": agent.is_running(),
-        "token_count": agent._token_count,
+        "token_count": agent.token_count,
         "max_context_tokens": agent.max_context_tokens,
-        "additional_dirs": [str(d) for d in agent._additional_dirs],
-        "global_dirs": [str(d) for d in agent._global_dirs],
-        "project_dirs": [str(d) for d in agent._project_dirs],
-        "model": agent._model_name,
+        "additional_dirs": [str(d) for d in agent.state.additional_dirs],
+        "global_dirs": [str(d) for d in agent.state.global_dirs],
+        "project_dirs": [str(d) for d in agent.state.project_dirs],
+        "model": agent.model_name,
     }
 
 
