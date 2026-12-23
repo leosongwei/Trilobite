@@ -742,7 +742,7 @@ async def update_project(project_id: str, req: ProjectUpdate):
     if req.additional_dirs is not None:
         dirs = [str(d) for d in project_additional_dirs(project)]
         for agent in list(agents.values()):
-            if agent._session_project_id() == project_id:
+            if agent.session_project_id() == project_id:
                 agent.set_project_dirs(dirs)
     return {"status": "ok", "project": project}
 

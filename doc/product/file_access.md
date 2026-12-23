@@ -75,7 +75,7 @@ allowed_dirs: []
 每个 project 可以带一组**副目录**（secondary directories），对该 project 的所有成员 session（含其 subagent）生效，等价于自动授予这些 session 的 `additional_dirs`：
 
 * 持久化在 `projects.json` 的 project 条目 `additional_dirs` 字段（规范化绝对路径，相对路径基于 project 的 `working_dir` 解析）。
-* Agent 启动时读入 `_project_dirs` 并计入 `all_additional_dirs`；配置面板修改副目录或 session 归属变化时实时同步到运行中的 agent。
+* Agent 启动时读入副目录到 `state.project_dirs` 并计入 `all_additional_dirs`；配置面板修改副目录或 session 归属变化时实时同步到运行中的 agent。
 * 副目录列在 system 消息的 `<env>` 块中（`Project: <name>` + `Secondary directories (pre-approved extra directories):` 列表），`SYSTEM_PROMPT` 的 Permissions 段说明它们是 project 附带的预授权副目录，可像工作目录一样自由读写。提示词在 session 启动时固化，compaction 时重建。
 * sidebar Allowed directories 以灰色 `project` 标签展示，不可在 session 级移除，只能在 project 配置面板增删。详见 [projects.md](./projects.md)。
 
