@@ -33,6 +33,13 @@ SUBAGENT_PERMISSIONS: dict[str, type[AgentPermission]] = {
 }
 
 
+#: Legacy subagent types still present in old session directories (removed
+#: group members). ``task`` never spawns them and the sidebar never lists them,
+#: but opening one by id restores a sealed view; they run no tools and use the
+#: read-only explore policy as their permission backstop.
+LEGACY_SUBAGENT_TYPES = frozenset({"group"})
+
+
 class SubagentAgent(Agent):
     """One spawned subtask; explore or general, decided at spawn time."""
 
@@ -52,7 +59,10 @@ class SubagentAgent(Agent):
         initial_prompt: str = "",
         **kwargs: Any,
     ):
-        if subagent_type not in SUBAGENT_PERMISSIONS:
+        if (
+            subagent_type not in SUBAGENT_PERMISSIONS
+            and subagent_type not in LEGACY_SUBAGENT_TYPES
+        ):
             raise ValueError(f"unknown subagent type: {subagent_type}")
         # Set before super().__init__: the base constructor builds the system
         # prompt and the permission from these.
@@ -69,7 +79,8 @@ class SubagentAgent(Agent):
         return subagent_system_prompt(self.subagent_type)
 
     def create_permission(self) -> AgentPermission:
-        return SUBAGENT_PERMISSIONS[self.subagent_type]()
+        policy = SUBAGENT_PERMISSIONS.get(self.subagent_type, ExploreSubagentPermission)
+        return policy()
 
     # ── visibility: the parent owns the workspace stream ─────────────────
 

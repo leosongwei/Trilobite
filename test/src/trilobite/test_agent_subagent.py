@@ -62,6 +62,12 @@ class TestSubagentAgent:
             make_agent(subagent_type="planner")
         assert set(SUBAGENT_PERMISSIONS) == {"explore", "general"}
 
+    def test_legacy_group_role_loads_with_read_only_policy(self, make_agent):
+        agent = child(make_agent, subagent_type="group", sealed=True)
+        assert isinstance(agent.permission, ExploreSubagentPermission)
+        assert agent.subagent_type == "group"
+        assert agent.is_sealed() is True
+
     async def test_run_end_seals_the_session(self, make_agent, llm):
         agent = child(make_agent)
         assert agent.is_sealed() is False

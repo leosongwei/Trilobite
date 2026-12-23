@@ -42,7 +42,7 @@
 
 调度器为 `(owner, lane)` 懒创建会话（普通会话目录，`session.json` 带 `wbs_role` / `wbs_lane` / `wbs_owner_wi`）：名称是 `<owner 的 WI 号> <owner 的标题路径> . <role>`，标题的层级分隔符统一为 ` . `（`WorkItemStore.title_path`），lane 不进名字。工作目录取项目的 `working_dir`，无项目时用根 WI 记下的 `work_dir`（创建时取自调用会话），都没有就报 `attention='error'` 不派发。WBS 会话的权限是 `WbsAgentPermission`：全量文件工具 + `task`（可派生 subagent）+ `wbs` 工具，**没有** `sleep_until`。
 
-run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `attention='stalled'` 等人处理。用户点"停止"会把该 WI 标 `interrupted` 并把 lane 置 `stopped`，不会被自动催活。
+run 结束但没关闭 WI → 每 tick nudge（最多 2 次），仍不关则 `attention='stalled'` 等人处理。用户点"停止"会把该 WI 标 `interrupted` 并把 lane 置 `stopped`，不会被自动催活。lane 处于 `assigned` 但会话未运行（预留后、启动前崩溃）时，reconcile 把 lane 归回 `idle`、`current_wi` 清空，并将仍 `WRK` 的 WI 退回 `ASN`（清除 attention）重新进入就绪派发。
 
 派发时把该 WI 关联的图片（`wi_files` 表里的文件）从 `wi_files/` 拷进会话看得见的 `/tmp`（`sandbox.session_tmp_dir`：开沙箱是会话自己的 `tmp/`，关沙箱是宿主 `/tmp`），新会话与已存在会话注入下一个 WI 都做；`<WI_scheduler>` 任务消息多一段 `images` 列出 **`/tmp/<哈希>.<ext>`**（与描述里的 markdown 片段同一条路径，且隐式授权、不走权限审批），提示模型自己用 `read` 打开查看。登记了但文件已不存在的直接跳过，不影响派发；评审迭代拷贝子树时图片记录一并复制。
 

@@ -163,7 +163,9 @@ Subagent 是一个**角色**（role）--这是 `permission.py` 已确立的分�
 
 ### 结束即 sealed（不可复用）
 
-子 agent 的 run 一旦结束（正常完成 / 中断总结 / 出错），即置 `_sealed = True`。此后 `POST /api/sessions/{child}/message` 一律拒绝（"subagent 已结束，不再接受输入"）。子 session 的 history 已落盘，**长期可在侧边栏只读查看**，但不支持续跑/复用。
+子 agent 的 run 一旦结束（正常完成 / 中断总结 / 出错），即置 `_sealed = True`。此后 `POST /api/sessions/{child}/message` 与 `/revert` 一律返回 409（"subagent session has ended, no longer accepts input"），`/fork` 也返回 409。子 session 的 history 已落盘，**长期可在侧边栏只读查看**，但不支持续跑/复用。
+
+旧版遗留的 `subagent_type: "group"` 会话目录不在会话列表展示，也不参与清理；按 id 直接打开时恢复为 sealed 只读视图（权限兜底用只读的 `ExploreSubagentPermission`）。除此之外 `SubagentAgent` 只接受 `explore` / `general` 角色，其它未知角色构造时抛 `ValueError`。
 
 ### 取消传播
 

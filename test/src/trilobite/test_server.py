@@ -17,6 +17,8 @@ from src.trilobite.agent_primary import PrimaryAgent
 from src.trilobite.agent_subagent import SubagentAgent
 from src.trilobite.agent_wbs import WbsAgent
 from src.trilobite.config import AUTH_COOKIE
+from src.trilobite.jsonio import write_json_atomic
+from src.trilobite.messages import ModelMessage
 from src.trilobite.permission import (
     ExploreSubagentPermission,
     PrimaryPermission,
@@ -66,7 +68,9 @@ async def client(server_state):
         cookies={AUTH_COOKIE: "test-token"},
     ) as http_client:
         yield http_client
-    for agent in server_state.created:
+    for agent in dict.fromkeys(
+        [*server_state.created, *server_state.agents.values()]
+    ):
         await agent.aclose()
 
 
@@ -173,6 +177,47 @@ class TestGetOrCreateAgent:
             assert resp.json()["model"] == "test-model"
 
 
+    async def test_cold_restores_legacy_group_member_as_sealed(
+        self, client, server_state, tmp_path
+    ):
+        work = tmp_path / "work"
+        work.mkdir()
+        session_id = "legacy_group_member"
+        session_dir = server_state.sessions_dir / session_id
+        session_dir.mkdir(parents=True)
+        write_json_atomic(session_dir / "session.json", {
+            "name": session_id,
+            "working_dir": str(work),
+            "subagent_type": "group",
+            "description": "old group member",
+            "depth": 1,
+            "model": "test-model",
+            "use_bwrap": False,
+            "created_at": 1.0,
+        })
+
+        resp = await client.get(
+            f"/api/sessions/{session_id}/fs/list", params={"path": "."}
+        )
+        assert resp.status_code == 200
+
+        agent = server_state.agents[session_id]
+        assert isinstance(agent, SubagentAgent)
+        assert agent.is_sealed() is True
+        assert agent.subagent_type == "group"
+        assert isinstance(agent.permission, ExploreSubagentPermission)
+
+        info = await client.get(f"/api/sessions/{session_id}/info")
+        assert info.status_code == 200
+
+        msg = await client.post(
+            f"/api/sessions/{session_id}/message", json={"message": "hi"}
+        )
+        assert msg.status_code == 409
+        sessions = await client.get("/api/sessions")
+        assert session_id not in [s["id"] for s in sessions.json()]
+
+
 class TestUpdateProject:
     async def test_additional_dirs_sync_live_members_only(
         self, client, server_state, tmp_path
@@ -251,3 +296,65 @@ class TestUpdateProject:
             json={"additional_dirs": ["/tmp"]},
         )
         assert resp.status_code == 404
+
+
+class TestRevertMessage:
+    async def test_sealed_subagent_revert_returns_409(
+        self, client, server_state, tmp_path, llm
+    ):
+        work = tmp_path / "work"
+        work.mkdir()
+        agent = _build_agent(
+            server_state,
+            work,
+            "sealed_sub",
+            subagent_type="general",
+            sealed=True,
+        )
+        user = agent.add_user_message("original prompt")
+
+        resp = await client.post(
+            f"/api/sessions/{agent.name}/revert",
+            json={"message_id": user._id, "message": "edited"},
+        )
+
+        assert resp.status_code == 409
+        assert agent.history.raw[-1].content == "original prompt"
+        assert len(agent.history.raw) == 1
+        assert llm.requests == []
+        assert agent.is_running() is False
+
+
+class TestForkSession:
+    async def test_unknown_message_id_returns_400(
+        self, client, server_state, tmp_path
+    ):
+        work = tmp_path / "work"
+        work.mkdir()
+        session_id, _ = await _create_session(server_state, "src", work)
+
+        resp = await client.post(
+            f"/api/sessions/{session_id}/fork",
+            json={"message_id": "does-not-exist", "message": "branched"},
+        )
+
+        assert resp.status_code == 400
+        assert [s for s in server_state.sessions_dir.iterdir() if s.is_dir()] == [
+            server_state.sessions_dir / session_id
+        ]
+
+    async def test_non_user_message_id_returns_400(
+        self, client, server_state, tmp_path
+    ):
+        work = tmp_path / "work"
+        work.mkdir()
+        session_id, agent = await _create_session(server_state, "src", work)
+        model = ModelMessage(content="reply")
+        agent.history.append_model(model)
+        agent.history.close_model()
+
+        resp = await client.post(
+            f"/api/sessions/{session_id}/fork",
+            json={"message_id": model._id, "message": "branched"},
+        )
+        assert resp.status_code == 400
