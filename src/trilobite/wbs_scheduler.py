@@ -306,10 +306,11 @@ class WorkItemScheduler:
 
         wi = self.store.get(lane_row["current_wi"]) if lane_row.get("current_wi") else None
         if lane_row["state"] == "assigned" and not running:
-            # Crash window between "reserved" and "started": just re-dispatch.
+            # Crash window between "reserved" and "started": return the lane
+            # to idle and put the WI back to ASN so dispatch picks it up again.
             self.store.set_lane_session_state(owner, lane, "idle", current_wi=None)
             if wi is not None and wi["status"] == STATUS_WRK:
-                self.store.retry_item(wi, author="scheduler")
+                self.store.retry_item(wi["wi_number"], author="scheduler")
             return
         if lane_row["state"] == "running" and running:
             return

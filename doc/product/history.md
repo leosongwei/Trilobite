@@ -174,7 +174,7 @@ steering 不需要任何特殊处理：它在压缩 turn 被模型读到并写�
 
 ## 编辑重发（revert）
 
-用户可以编辑之前发送的某条消息并从该处重新推理（`POST /api/sessions/{id}/revert`，参数 `message_id` + `message`，以及可选的图片载荷：`keep_images` 列出编辑后保留的旧附件文件名（未列出的即被删除）、`images` 为新上传附件）。`Agent.revert` 通过 `TurnsView.find_user` 按 `_id` 定位目标（找不到抛 ValueError → 400），先算出最终附件列表（目标消息中 `keep_images` 命中的项 + 新上传项），再按该消息是否已被模型读取分两种处理：
+用户可以编辑之前发送的某条消息并从该处重新推理（`POST /api/sessions/{id}/revert`，参数 `message_id` + `message`，以及可选的图片载荷：`keep_images` 列出编辑后保留的旧附件文件名（未列出的即被删除）、`images` 为新上传附件）。sealed 会话返回 409；`Agent.revert` 通过 `TurnsView.find_user` 按 `_id` 定位目标（找不到抛 ValueError → 400），先算出最终附件列表（目标消息中 `keep_images` 命中的项 + 新上传项），再按该消息是否已被模型读取分两种处理：
 
 * **rerun**（`user_seq < _user_read_cursor`，或 agent 当前不在运行）：若正在运行先 `stop()`（必须先停后截——被取消 run 的 salvage 逻辑可能引用即将被截掉的消息），再 `history.truncate_at(message_id)` 丢弃该 user 消息及其后所有内容，把 `_user_read_cursor` 对齐到截断后的历史（否则截断后 cursor 仍指向旧的大值，`start()` 追加的新消息会被判为「已读」、run 空转直接结束），`broker.commit(len(history))` 重置回放基准，再 `start(message, images=final_images)` 携带完整附件列表重新推理。端点返回 `rerun`，前端重连 SSE。
 * **queued**（steer 尚未被读取且 agent 正在运行）：直接改该 `UserMessage.content` 与 `.images`，**不中断运行**，广播 `user_edit` 事件（带 `message_id` 与最新 images）让前端就地更新。端点返回 `queued`，前端无需重连。若 agent 已不在运行，即使消息未读也走 rerun（否则没有 run 来消费这条就地改动）。
@@ -183,7 +183,7 @@ steering 不需要任何特殊处理：它在压缩 turn 被模型读到并写�
 
 ## Fork（分叉新会话）
 
-用户在编辑某条历史消息时可以不重发原会话，而是从这条消息分叉出一个新会话（`POST /api/sessions/{id}/fork`，参数与 `/revert` 同构：`message_id` + `message` + 可选图片载荷）。编辑框里确认按钮旁边有一个 fork 按钮：确认（勾）在原会话截断重发，fork 把同样的内容提交到一个全新会话并自动切换过去，原会话完全不动。
+用户在编辑某条历史消息时可以不重发原会话，而是从这条消息分叉出一个新会话（`POST /api/sessions/{id}/fork`，参数与 `/revert` 同构：`message_id` + `message` + 可选图片载荷）。sealed 会话返回 409；`message_id` 不存在或指向非 user 消息返回 400。编辑框里确认按钮旁边有一个 fork 按钮：确认（勾）在原会话截断重发，fork 把同样的内容提交到一个全新会话并自动切换过去，原会话完全不动。
 
 新会话由端点直接组装：
 

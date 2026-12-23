@@ -170,6 +170,7 @@ class TestSleepController:
         agent, timer = _arming_agent(make_agent)
         wake_at = await _armed_sleep(agent, timer)
         model = _sleeping_model(agent)
+        llm.text("continued after wake")
         queue, _ = await agent.attach_subscriber()
 
         await agent.sleep.wake(time.time())
@@ -181,6 +182,41 @@ class TestSleepController:
         assert agent.sleep.until is None
         assert "Woke on schedule" in agent.history.tool_results_of(model).results[0].content
         assert "sleep_end" in event_types(events)
+        assert event_types(events)[-1] == "done"
+        assert agent.history.raw[-1].content == "continued after wake"
+
+    async def test_wake_on_cold_restored_agent_delivers_results_to_model(
+        self, make_agent, llm
+    ):
+        agent, timer = _arming_agent(make_agent)
+        wake_at = await _armed_sleep(agent, timer)
+        _sleeping_model(agent)
+        agent.history.save()
+
+        # TimerService._do_wake pops pending before resume_from_sleep; a fresh
+        # instance rebuilt from disk has no in-memory sleep or loop flags.
+        assert timer.take(agent.name) == wake_at
+        cold = make_agent(name=agent.name, timer_service=timer)
+        assert cold.sleep.until is None
+
+        llm.text("continued after cold wake")
+        queue, _ = await cold.attach_subscriber()
+        await cold.resume_from_sleep(wake_at, SLEEP_WOKE)
+        await wait_for_idle(cold)
+        events = await drain(queue)
+        cold.detach_subscriber(queue)
+
+        types = event_types(events)
+        assert types[-1] == "done"
+        assert "error" not in types
+        assert len(llm.requests) == 1
+        tool_messages = [
+            m for m in llm.requests[0]["messages"] if m.get("role") == "tool"
+        ]
+        assert len(tool_messages) == 1
+        assert tool_messages[0]["tool_call_id"] == "call_1"
+        assert "Woken early" in tool_messages[0]["content"]
+        assert cold.history.raw[-1].content == "continued after cold wake"
 
     async def test_abort_delivers_the_aborted_result_without_starting_a_run(
         self, make_agent, llm

@@ -75,15 +75,16 @@ class SleepController:
         # ToolResults insert for this call.
         return {"sleeping": True}
 
-    async def deliver(self, wake_at: float | None, reason: str) -> None:
+    async def deliver(self, wake_at: float | None, reason: str) -> bool:
         """Deliver the deferred sleep_until results (insert + stream events).
 
-        The sleeping batch's sibling results are already in history; only the
-        sleep_until call(s) lack theirs. Find them on the last model message
-        carrying unanswered sleep calls -- scanning history instead of keeping
-        in-memory ids also covers an agent restored from disk -- and extend the
-        existing ToolResults entry, so the "ModelMessage + ToolResults" shape
-        and the results-before-users invariant stay intact. A second
+        Returns True when at least one result was delivered. The sleeping
+        batch's sibling results are already in history; only the sleep_until
+        call(s) lack theirs. Find them on the last model message carrying
+        unanswered sleep calls -- scanning history instead of keeping
+        in-memory ids also covers an agent restored from disk -- and extend
+        the existing ToolResults entry, so the "ModelMessage + ToolResults"
+        shape and the results-before-users invariant stay intact. A second
         sleep_until in the same batch never took effect (the last one
         re-registered the target) and is marked superseded.
         """
@@ -97,7 +98,7 @@ class SleepController:
             ):
                 model = m
         if model is None:
-            return
+            return False
         entry = agent.history.tool_results_of(model)
         answered = {tr.tool_call_id for tr in entry.results} if entry else set()
         pending = [
@@ -105,7 +106,7 @@ class SleepController:
             if tc.name == "sleep_until" and tc.id and tc.id not in answered
         ]
         if not pending:
-            return
+            return False
         texts = [SLEEP_SUPERSEDED] * (len(pending) - 1) + [reason]
         for tc, text_reason in zip(pending, texts):
             content = sleep_result_text(wake_at, text_reason)
@@ -118,6 +119,7 @@ class SleepController:
                 "result": content,
                 "tool_call_id": tc.id,
             })
+        return True
 
     # ── run-loop gates ───────────────────────────────────────────────────
 
@@ -191,7 +193,10 @@ class SleepController:
         # continuation check.
         agent._broker.set_running(True)
         self.until = None
-        await self.deliver(wake_at, reason)
+        if await self.deliver(wake_at, reason):
+            # An instance restored from disk has no in-memory continuation
+            # flag from the sleeping turn; the delivered results are new input.
+            agent._pending_tool_results = True
         await agent.send_stream_event({"type": "sleep_end", "session": agent.name})
         agent._task = asyncio.create_task(agent.run())
 

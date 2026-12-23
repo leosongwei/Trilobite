@@ -742,7 +742,7 @@ async def update_project(project_id: str, req: ProjectUpdate):
     if req.additional_dirs is not None:
         dirs = [str(d) for d in project_additional_dirs(project)]
         for agent in list(agents.values()):
-            if agent._session_project_id() == project_id:
+            if agent.session_project_id() == project_id:
                 agent.set_project_dirs(dirs)
     return {"status": "ok", "project": project}
 
@@ -955,6 +955,8 @@ class RevertRequest(BaseModel):
 @app.post("/api/sessions/{name}/revert")
 async def revert_message(name: str, req: RevertRequest):
     agent = _get_or_create_agent(name)
+    if agent.is_sealed():
+        raise HTTPException(status_code=409, detail="subagent session has ended, no longer accepts input")
     # Rolling back history also drops any armed suspension: the deferred
     # wake result would otherwise land in a context that no longer matches
     # what the model asked to sleep on. (The sleeping turn is the last
@@ -1000,8 +1002,11 @@ async def fork_session(name: str, req: ForkRequest):
     src = _get_or_create_agent(name)
     if src.is_sealed():
         raise HTTPException(status_code=409, detail="subagent session cannot be forked")
-    idx = src.history.index_of(req.message_id)
-    if idx is None or not isinstance(src.history.raw[idx], UserMessage):
+    try:
+        idx = src.history.index_of(req.message_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="fork point must be an existing user message")
+    if not isinstance(src.history.raw[idx], UserMessage):
         raise HTTPException(status_code=400, detail="fork point must be an existing user message")
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="message must not be empty")
