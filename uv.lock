@@ -633,7 +633,7 @@ wheels = [
 
 [[package]]
 name = "trilobite-code"
-version = "1.5.18"
+version = "1.5.19"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
