@@ -112,10 +112,11 @@ Token 超过 `compaction_trigger_ratio` 阈值时触发压缩：插入 `CompactM
 ./build.sh
 ```
 
-`build.sh` 做两件事：
+`build.sh` 做三件事：
 
-1. `cd frontend && npm ci && npm run build` -- 前端产物输出到 `src/trilobite/static/`（vite `outDir` 配置），含 `assets/`、`mathjax/`、`vendor/` 等。
-2. `uv build` -- 生成 sdist + wheel 到 `dist/`（`trilobite_code-<ver>-py3-none-any.whl` 和 `.tar.gz`）。
+1. `frontend/scripts/fetch-material-icons.sh` -- 确保 Material Symbols 图标子集字体就位（`frontend/public/vendor/material-symbols/`，gitignore 的生成物；缺失或与 `public/icons.json` 不匹配才去 Google Fonts 抓取并子集化，全量字体缓存在 `~/.cache/trilobite/material-symbols/`，指纹一致时整步跳过）。必须在 `npm run build` 之前跑，否则 vite 拷贝的 `public/` 里没有字体，装出来的包不带图标。
+2. `cd frontend && npm ci && npm run build` -- 前端产物输出到 `src/trilobite/static/`（vite `outDir` 配置），含 `assets/`、`mathjax/`、`vendor/` 等；构建后校验图标字体确实在 `static/vendor/material-symbols/` 里。
+3. `uv build` -- 生成 sdist + wheel 到 `dist/`（`trilobite_code-<ver>-py3-none-any.whl` 和 `.tar.gz`）。
 
 ## 数据文件如何进包
 
