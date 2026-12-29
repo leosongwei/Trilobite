@@ -298,6 +298,55 @@ class TestUpdateProject:
         assert resp.status_code == 404
 
 
+class TestFsImage:
+    async def test_serves_project_picture(
+        self, client, server_state, make_agent, tmp_path
+    ):
+        agent = make_agent(name="img_project")
+        server_state.agents[agent.name] = agent
+        picture = tmp_path / "work" / "docs" / "chart.png"
+        picture.parent.mkdir(parents=True, exist_ok=True)
+        picture.write_bytes(b"\x89PNG\r\n\x1a\nproject")
+
+        for path in ("docs/chart.png", str(picture)):
+            resp = await client.get(
+                f"/api/sessions/{agent.name}/fs/image", params={"path": path}
+            )
+            assert resp.status_code == 200
+            assert resp.content == picture.read_bytes()
+            assert resp.headers["content-type"] == "image/png"
+
+    async def test_serves_scratch_dir_picture_under_sandbox(
+        self, client, server_state, make_agent, monkeypatch
+    ):
+        monkeypatch.setattr(server, "bwrap_available", lambda: True)
+        agent = make_agent(name="img_sandbox", use_bwrap=True)
+        server_state.agents[agent.name] = agent
+        scratch = agent.session_dir / "tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        (scratch / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\nscratch")
+
+        resp = await client.get(
+            f"/api/sessions/{agent.name}/fs/image", params={"path": "/tmp/chart.png"}
+        )
+
+        assert resp.status_code == 200
+        assert resp.content == b"\x89PNG\r\n\x1a\nscratch"
+
+    async def test_path_outside_workspace_returns_400(
+        self, client, server_state, make_agent
+    ):
+        agent = make_agent(name="img_outside")
+        server_state.agents[agent.name] = agent
+
+        resp = await client.get(
+            f"/api/sessions/{agent.name}/fs/image", params={"path": "/etc/hosts"}
+        )
+
+        assert resp.status_code == 400
+        assert "outside workspace" in resp.json()["detail"]
+
+
 class TestRevertMessage:
     async def test_sealed_subagent_revert_returns_409(
         self, client, server_state, tmp_path, llm

@@ -344,29 +344,37 @@ export function getImage(id: string, filename: string): Promise<Response> {
 }
 
 /**
- * URL of a file in the session's scratch directory -- the `/tmp` the model
- * writes to and refers to by that path. `relPath` is relative to that dir.
+ * The path inside the session a markdown image target names, or `null` when
+ * the browser can load the target itself (http links, data URIs, anchors).
+ * The model writes its scratch dir as `/tmp/...` and project files relative to
+ * the working dir or by absolute path; all of them are resolved by the session.
  */
-export function sessionTmpUrl(id: string, relPath: string): string {
-  const path = relPath.split('/').map(encodeURIComponent).join('/')
-  return `/api/sessions/${encode(id)}/tmp/${path}`
+export function sessionImagePath(src: string): string | null {
+  const path = src.trim()
+  if (!path || path.startsWith('//') || path.startsWith('#')) return null
+  // A scheme (http:, https:, data:, ...) means no session lookup.
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path)) return null
+  return path
 }
 
-/** Raw bytes of a scratch-dir file (the HTML export copies them too). */
-export function getTmpImage(id: string, relPath: string): Promise<Response> {
-  return authFetch(sessionTmpUrl(id, relPath))
+/** URL serving a picture file of the session (scratch dir or workspace). */
+export function sessionImageUrl(id: string, path: string): string {
+  return `/api/sessions/${encode(id)}/fs/image?path=${encodeURIComponent(path)}`
+}
+
+/** Raw bytes of a picture a reply pointed at (the HTML export copies them too). */
+export function getSessionImage(id: string, path: string): Promise<Response> {
+  return authFetch(sessionImageUrl(id, path))
 }
 
 /**
- * Resolve a markdown image target the model wrote in a reply. The `/tmp/...`
- * path it knows is only meaningful inside the session, so it is rewritten to
- * the endpoint serving that scratch dir; anything else is left as written.
+ * Resolve a markdown image target the model wrote in a reply to a URL the page
+ * can load; `null` keeps the target as written.
  */
-export function sessionTmpImageSrc(session: string | null, src: string): string | null {
-  const path = src.trim()
-  if (!session || !path.startsWith('/tmp/')) return null
-  const rel = path.slice('/tmp/'.length)
-  return rel ? sessionTmpUrl(session, rel) : null
+export function sessionImageSrc(session: string | null, src: string): string | null {
+  const path = sessionImagePath(src)
+  if (!session || !path) return null
+  return sessionImageUrl(session, path)
 }
 
 export async function* subscribeStream(
@@ -465,8 +473,7 @@ export function getFileDiff(id: string, path: string, base: string): Promise<FsD
 // an <img> src: the auth cookie rides along, and `v` busts the (no-store)
 // response whenever the file changed on disk.
 export function fileImageUrl(id: string, path: string, v: number): string {
-  const params = new URLSearchParams({ path, v: String(v) })
-  return `/api/sessions/${encode(id)}/fs/image?${params}`
+  return `${sessionImageUrl(id, path)}&v=${v}`
 }
 
 export function saveFile(id: string, path: string, content: string): Promise<{ ok: boolean }> {
