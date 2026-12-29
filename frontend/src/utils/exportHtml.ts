@@ -203,7 +203,7 @@ function collectTmpImages() {
 
 type TmpImageCollector = ReturnType<typeof collectTmpImages>
 
-function renderTurn(turn: TurnItem, tmpImages: TmpImageCollector): string {
+function renderTurn(turn: TurnItem, tmpImages: TmpImageCollector, images: Set<string>): string {
   const parts: string[] = []
   if (turn.thinking) {
     parts.push(
@@ -214,7 +214,19 @@ function renderTurn(turn: TurnItem, tmpImages: TmpImageCollector): string {
     )
   }
   if (turn.text) {
-    const html = renderMarkdown(turn.text, { imageSrc: (src) => tmpImages.src(src) })
+    // A picture the turn archived is a file in the session's image store and
+    // is copied like a user attachment; only unarchived scratch paths need a
+    // tmp-dir fetch.
+    const html = renderMarkdown(turn.text, {
+      imageSrc: (src) => {
+        const archived = turn.imageRefs?.[src.trim()]
+        if (archived) {
+          images.add(archived)
+          return `source/images/${encodeURIComponent(archived)}`
+        }
+        return tmpImages.src(src)
+      },
+    })
     parts.push(`<div class="message assistant markdown-body">${html}</div>`)
   }
   for (const tool of turn.tools) parts.push(renderTool(tool))
@@ -232,7 +244,7 @@ export function buildExportHtml(items: ChatItem[], meta: ExportMeta): ExportResu
         body.push(renderUser(item, images))
         break
       case 'turn':
-        body.push(renderTurn(item, tmpImages))
+        body.push(renderTurn(item, tmpImages, images))
         break
       case 'error':
         body.push(`<div class="message error">${escapeHtml(item.content)}</div>`)

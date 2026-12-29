@@ -50,6 +50,7 @@ per-session 事件总线，维护：
 | `user_edit` | `message_id, text` | revert 编辑尚未被模型读取的 steer 消息时发（消息已在 history 但模型未读到），前端按 `message_id` 就地更新对应 user 气泡 |
 | `turn` | -- | 一个 LLM 回合开始，置 `is_running=true` |
 | `turn_restart` | -- | 流式回合失败重试：丢弃本回合已流出的部分输出（坏思维链/截断正文/工具片段），开启新的回合泡泡，`is_running` 不变 |
+| `turn_images` | `image_refs` | 本回合正文引用的 `/tmp/...` 图片已存档进会话 `images/`，`image_refs` 为 `{路径: 哈希文件名}`（见 [vlm.md](./vlm.md)），前端据此把实时视图切到存档 URL |
 | `thinking` | `text` | 思考增量 |
 | `text` | `text` | 正文增量 |
 | `tool_stream` | `tool_name, args, complete` | 工具参数流式 |

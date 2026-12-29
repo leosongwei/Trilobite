@@ -53,7 +53,12 @@ from src.trilobite.git_ops import (
     ref_exists,
     show_base_content,
 )
-from src.trilobite.image_storage import ext_to_mime, save_image
+from src.trilobite.image_storage import (
+    MAX_IMAGE_SIZE,
+    SCRATCH_IMAGE_EXTS,
+    ext_to_mime,
+    save_image,
+)
 from src.trilobite.messages import Image, UserMessage
 from src.trilobite.projects import (
     create_project as projects_create,
@@ -97,10 +102,6 @@ MAX_FILE_SIZE = 512 * 1024
 IMAGE_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif", ".svg",
 })
-
-#: Max size of an image the file manager will serve (bytes). Pictures are
-#: legitimately bigger than the text files MAX_FILE_SIZE caps.
-MAX_IMAGE_SIZE = 20 * 1024 * 1024
 
 # ── token auth ──────────────────────────────────────────────────────────────
 # The web server is guarded by an access token (like Jupyter Notebook). The
@@ -1490,11 +1491,6 @@ async def get_image(name: str, filename: str):
     return Response(path.read_bytes(), media_type=mime)
 
 
-#: Extensions the scratch-dir endpoint serves: the raster formats a browser
-#: renders as a picture (an SVG would run script when opened directly).
-TMP_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
-
-
 @app.get("/api/sessions/{name}/tmp/{filepath:path}")
 async def get_tmp_image(name: str, filepath: str):
     """Serve a picture the session wrote into its own scratch dir.
@@ -1517,7 +1513,7 @@ async def get_tmp_image(name: str, filepath: str):
     target = (tmp_dir / filepath).resolve()
     if not target.is_relative_to(tmp_dir):
         raise HTTPException(400, "invalid image path")
-    if target.suffix.lower() not in TMP_IMAGE_EXTS:
+    if target.suffix.lower() not in SCRATCH_IMAGE_EXTS:
         raise HTTPException(400, "not an image")
     if not target.is_file():
         raise HTTPException(404, "image not found")

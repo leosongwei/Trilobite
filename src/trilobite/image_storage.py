@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import mimetypes
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +14,18 @@ from src.trilobite.sandbox import session_tmp_dir
 
 # Raster formats the completions API accepts as image_url content parts.
 _API_IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+#: Largest picture accepted anywhere: uploads, scratch-dir serving and
+#: archiving the pictures a reply points at (bytes).
+MAX_IMAGE_SIZE = 20 * 1024 * 1024
+
+#: Suffixes the scratch-dir endpoint serves and archiving accepts: the raster
+#: formats a browser renders as a picture (an SVG would run script when opened
+#: directly).
+SCRATCH_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+
+#: Markdown image syntax: captures the target of ``![alt](target "title")``.
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)")
 
 # Explicit overrides for common image types so the extension is predictable
 # regardless of platform quirks in ``mimetypes.guess_extension``.
@@ -217,3 +230,61 @@ def save_image(
         original_name=original_name or filename,
         date=date,
     )
+
+
+def archive_scratch_images(session_dir: Path, text: str) -> dict[str, str]:
+    """Archive the scratch-dir pictures a message text points at.
+
+    A reply embeds a picture by the session scratch path the model knows
+    (``![chart](/tmp/chart.png)``). That path is not stable -- a later turn can
+    write different bytes to the same name -- so the bytes are copied into the
+    session's content-addressed ``images/`` store *now*, and the message keeps
+    the mapping ``{"/tmp/chart.png": "<hash>.<ext>"}``. Re-rendering the message
+    later then resolves to the picture as it was when it was written, from an
+    immutable hash-named URL.
+
+    Targets outside the scratch dir, missing files, non-images and pictures
+    that cannot be normalized are skipped -- such a reference simply stays a
+    scratch-path reference. Storing is content-addressed, so a picture that is
+    already archived is reused rather than written twice.
+    """
+    tmp_dir = session_tmp_dir(session_dir).resolve()
+    refs: dict[str, str] = {}
+    for match in _MARKDOWN_IMAGE_RE.finditer(text):
+        target = match.group(1).strip()
+        if not target.startswith("/tmp/") or target in refs:
+            continue
+        filename = _archive_scratch_file(session_dir, tmp_dir, target)
+        if filename:
+            refs[target] = filename
+    return refs
+
+
+def _archive_scratch_file(session_dir: Path, tmp_dir: Path, target: str) -> str | None:
+    """Copy one scratch-dir picture into ``images/``; returns its hash name."""
+    rel = target[len("/tmp/"):]
+    if not rel or ".." in Path(rel).parts:
+        return None
+    path = (tmp_dir / rel).resolve()
+    if not path.is_relative_to(tmp_dir) or not path.is_file():
+        return None
+    if path.suffix.lower() not in SCRATCH_IMAGE_EXTS:
+        return None
+    try:
+        if path.stat().st_size > MAX_IMAGE_SIZE:
+            return None
+        data = path.read_bytes()
+    except OSError:
+        return None
+    normalized = normalize_image(data, ext_to_mime(path.suffix))
+    if normalized is None:
+        return None
+    data, mime_type = normalized
+    images_dir = session_dir / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{hashlib.sha256(data).hexdigest()[:12]}{image_ext(mime_type)}"
+    stored = images_dir / filename
+    if not stored.is_file():
+        stored.write_bytes(data)
+    stage_scratch_copy(session_dir, filename, data)
+    return filename

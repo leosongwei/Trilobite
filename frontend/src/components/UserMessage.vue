@@ -60,6 +60,7 @@
 <script setup lang="ts">
 import { ref, nextTick } from 'vue'
 import type { ImageMeta, UserItem } from '../types'
+import { sessionImageUrl } from '../api'
 import { useStore } from '../store'
 import { readFileAsDataURL } from '../utils/images'
 
@@ -87,7 +88,7 @@ const imageInput = ref<HTMLInputElement | null>(null)
 const lightboxImage = ref<string | null>(null)
 
 function imageUrl(filename: string): string {
-  return `/api/sessions/${sessionId}/images/${filename}`
+  return sessionId ? sessionImageUrl(sessionId, filename) : ''
 }
 
 function openLightbox(url: string) {
