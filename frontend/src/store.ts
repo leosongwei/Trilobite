@@ -302,6 +302,15 @@ function handleSSEEvent(event: SSEEvent) {
       newTurn()
       break
 
+    case 'turn_images': {
+      // The reply's `/tmp/...` pictures were archived when the turn was
+      // committed: point the live view at the archived copies (hash-named, so
+      // a picture regenerated later cannot change what this turn shows).
+      const turn = getCurrentTurn()
+      if (turn) turn.imageRefs = event.image_refs
+      break
+    }
+
     case 'compact': {
       // Compaction just finished: close the streamed summary turn and insert
       // the divider so the live view matches the rebuilt history on refresh.
@@ -581,6 +590,7 @@ function parseHistory(history: HistoryMessage[]): ChatItem[] {
         thinking: msg.reasoning_content || '',
         text: msg.content || '',
         tools: [],
+        imageRefs: msg.image_refs,
       }
 
       if (msg.tool_calls && msg.tool_calls.length > 0) {

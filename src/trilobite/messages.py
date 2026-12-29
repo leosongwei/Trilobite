@@ -263,11 +263,23 @@ class ModelMessage(Message):
     steering user message can never split a call batch from its results.
     """
 
-    def __init__(self, think: str = "", content: str = "", tool_calls: list[ToolCall] | None = None, id: str = ""):
+    def __init__(
+        self,
+        think: str = "",
+        content: str = "",
+        tool_calls: list[ToolCall] | None = None,
+        id: str = "",
+        image_refs: dict[str, str] | None = None,
+    ):
         super().__init__(id)
         self.think = think
         self.content = content
         self.tool_calls = tool_calls if tool_calls is not None else []
+        #: Pictures the reply points at in the session scratch dir, mapped to
+        #: the copies archived in ``images/`` when the turn was committed:
+        #: ``{"/tmp/chart.png": "<hash>.ext"}`` (frontend/storage only -- the
+        #: API projection keeps the text exactly as the model wrote it).
+        self.image_refs = dict(image_refs or {})
 
     def _assistant_dict(self, for_api: bool = False) -> dict:
         d: dict = {"role": "assistant"}
@@ -301,10 +313,15 @@ class ModelMessage(Message):
         d: dict = {"type": "model", "id": self._id, "think": self.think, "content": self.content}
         if self.tool_calls:
             d["tool_calls"] = [tc.to_storage_dict() for tc in self.tool_calls]
+        if self.image_refs:
+            d["image_refs"] = self.image_refs
         return d
 
     def to_frontend_dicts(self) -> list[dict]:
-        return [self._assistant_dict()]
+        d = self._assistant_dict()
+        if self.image_refs:
+            d["image_refs"] = self.image_refs
+        return [d]
 
 
 class ToolResults(Message):
@@ -477,6 +494,7 @@ def message_from_storage(d: dict) -> Message:
             content=d.get("content", "") or "",
             tool_calls=[_tool_call_from_dict(tc) for tc in d.get("tool_calls", [])],
             id=mid,
+            image_refs=d.get("image_refs") or {},
         )
     if t == "tool_results":
         return ToolResults(

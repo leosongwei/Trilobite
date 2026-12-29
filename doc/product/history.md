@@ -16,7 +16,7 @@ SystemMessage(content)                      # system 消息（初始 prompt 或�
 CompactMarker()                             # 压缩边界：纯标记，不带内容；其后跟一条重建的 SystemMessage
 UserMessage(content, compact_summary=False, is_compact_prompt=False, is_mode_notification=False, images=[]) # 用户输入；is_mode_notification 为遗留字段（旧历史中的模式通知），仅读取
   └─ Image(filename, mime_type, original_name)  # 图片附件：文件存于 sessions/<id>/images/，历史里只存元数据
-ModelMessage(think, content, tool_calls)    # 一次模型响应；think 为思维链（API 里叫 reasoning_content）
+ModelMessage(think, content, tool_calls, image_refs)    # 一次模型响应；think 为思维链（API 里叫 reasoning_content）；image_refs 是正文引用的 `/tmp/...` 图片对应的存档文件名（`{路径: <hash>.<ext>}`，只在存储与前端投影里，不进 API，见 [vlm.md](./vlm.md)）
   └─ ToolCall(id, name, arguments)          # 一次工具调用；id 是 API 生成的 call_xxx（区别于消息 _id）
 ToolResults(results)                        # 一批工具调用的结果，紧跟其 ModelMessage
   └─ ToolResult(tool_call_id, content, diff) # diff 仅 edit 工具、仅供前端

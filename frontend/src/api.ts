@@ -337,10 +337,19 @@ export async function getHistory(id: string): Promise<HistoryMessage[]> {
   return res.json()
 }
 
+/**
+ * URL of a picture in the session's content-addressed image store. The file
+ * name carries the content hash, so a picture that changed gets a new URL and
+ * can never be shown from a stale cache entry.
+ */
+export function sessionImageUrl(id: string, filename: string): string {
+  return `/api/sessions/${encode(id)}/images/${encodeURIComponent(filename)}`
+}
+
 // Raw bytes of a stored session image, used by the HTML export to copy the
 // pictures into the archive (the live chat only needs the URL as an <img src>).
 export function getImage(id: string, filename: string): Promise<Response> {
-  return authFetch(`/api/sessions/${encode(id)}/images/${encodeURIComponent(filename)}`)
+  return authFetch(sessionImageUrl(id, filename))
 }
 
 /**

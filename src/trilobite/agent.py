@@ -18,6 +18,7 @@ from src.trilobite.agent_tools import ToolRunner
 from src.trilobite.broker import StreamBroker
 from src.trilobite.compaction import should_compact, build_compact_prompt
 from src.trilobite.history import MessageList, TurnsView
+from src.trilobite.image_storage import archive_scratch_images
 from src.trilobite.model_client import ModelClient
 from src.trilobite.messages import (
     CompactMarker,
@@ -860,6 +861,13 @@ class Agent(ABC):
                     "max_context_tokens": self.max_context_tokens,
                 })
 
+                # The reply's `/tmp/...` pictures are archived now (a later
+                # turn may overwrite those paths) and the live view switches
+                # to the archived copies.
+                self._archive_turn_images(model)
+                if model.image_refs:
+                    await self.send_stream_event({"type": "turn_images", "image_refs": model.image_refs})
+
                 self._log.info(
                     "TURN result content_len=%d thinking_len=%d tool_calls=%d token_count=%d",
                     len(model.content), len(model.think), len(model.tool_calls), self._token_count,
@@ -956,6 +964,7 @@ class Agent(ABC):
                 # tool-execution) is already in history.
                 if current_model is not None and not current_model_persisted:
                     if current_model.think or current_model.content or current_model.tool_calls:
+                        self._archive_turn_images(current_model)
                         self.history.save()
                     else:
                         self.history.remove(current_model)
@@ -989,6 +998,7 @@ class Agent(ABC):
             # history stays clean.
             if current_model is not None:
                 if current_model.content or current_model.think or current_model.tool_calls:
+                    self._archive_turn_images(current_model)
                     self.history.save()
                     self._log.warning(
                         "RUN cancelled content_len=%d thinking_len=%d tool_calls=%d",
@@ -1258,6 +1268,17 @@ class Agent(ABC):
                 after=last_model,
             )
 
+    def _archive_turn_images(self, model: ModelMessage) -> None:
+        """Archive the scratch-dir pictures a reply points at.
+
+        A reply embeds a picture by its session scratch path
+        (``![chart](/tmp/chart.png)``), which a later turn can overwrite. The
+        bytes are copied into the session's content-addressed ``images/`` store
+        and the mapping is kept on the message (``image_refs``), so history
+        always renders the picture as it was when the reply was written.
+        """
+        model.image_refs = archive_scratch_images(self.session_dir, model.content)
+
     async def _summarize_and_exit(self) -> None:
         """Produce a final summary turn after an interrupt, then exit.
 
@@ -1281,6 +1302,7 @@ class Agent(ABC):
         await self._stream_turn(messages, None, model, require_content=False)
         if not model.content:
             model.content = "[no summary produced]"
+        self._archive_turn_images(model)
         self.history.save()
         self.history.close_model()
         self._final_state = "interrupted"

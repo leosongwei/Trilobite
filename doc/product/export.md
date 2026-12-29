@@ -15,7 +15,7 @@ sidebar 信息面板 `Use bwrap` 那一行的右侧是 `Export HTML` 按钮（�
   index.html          对话页面
   source/
     style.css         页面样式（与 chat 视图同一套配色与消息/思维链/工具/markdown 规则）
-    images/<file>     会话里被引用的图片（用户上传的沿用 session images 目录中的 hash 文件名；模型在回复里用 markdown 展示的 `/tmp` 图按 `tmp-<序号>-<原文件名>` 归档）
+    images/<file>     会话里被引用的图片（用户上传的和回复里已存档的图片沿用 session images 目录中的 hash 文件名；未存档的 `/tmp` 草图按 `tmp-<序号>-<原文件名>` 归档）
 ```
 
 `<folder>` 取 session 名字（`/ \ : * ? " < > |` 和控制字符替换为 `_`，折叠空白、去掉前导点、截断 80 字符），空名时退回 session id。
@@ -23,7 +23,7 @@ sidebar 信息面板 `Use bwrap` 那一行的右侧是 `Export HTML` 按钮（�
 ## 页面
 
 * 顶部信息条：session 名、session id、cwd、model、导出时间。
-* 内容与 chat 视图一一对应：用户消息（保留换行）+ 图片缩略图；模型思维链折叠块；模型回答经 `renderMarkdown` 渲染（GFM、代码块；回复里指向会话 `/tmp` 的 markdown 图片改写成归档内的 `source/images/tmp-<序号>-<原文件名>`，字节由 `GET /api/sessions/{name}/tmp/{path}` 取回）；工具调用以 `[read: …]` / `[bash: 描述 + cmd: …]` / `[grep: …]` 等同样式标签折叠，带 `diff` 的调用渲染 unified diff 表格，结果超过 12 行的默认折叠、短结果默认展开；仍在运行（无结果）的调用只显示标签行；`compact` 与定时唤醒画分隔线；错误条目红底提示。
+* 内容与 chat 视图一一对应：用户消息（保留换行）+ 图片缩略图；模型思维链折叠块；模型回答经 `renderMarkdown` 渲染（GFM、代码块；回复里指向会话 `/tmp` 的 markdown 图片按该消息 `image_refs` 存档名改写成归档内的 `source/images/<hash>.<ext>`，未存档的则改写成 `source/images/tmp-<序号>-<原文件名>`、字节由 `GET /api/sessions/{name}/tmp/{path}` 取回）；工具调用以 `[read: …]` / `[bash: 描述 + cmd: …]` / `[grep: …]` 等同样式标签折叠，带 `diff` 的调用渲染 unified diff 表格，结果超过 12 行的默认折叠、短结果默认展开；仍在运行（无结果）的调用只显示标签行；`compact` 与定时唤醒画分隔线；错误条目红底提示。
 * 页面纯静态：折叠全部用原生 `<details>`，不带任何脚本；图片用相对路径 `source/images/…` 引用，因此解压后可直接双击打开，无需服务器与网络。
 
 ## 实现
