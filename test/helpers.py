@@ -8,6 +8,7 @@ the network and every request body is recorded for assertions.
 from __future__ import annotations
 
 import asyncio
+import base64
 import itertools
 import json
 from typing import Any, Callable
@@ -20,6 +21,16 @@ from src.trilobite.messages import ModelMessage, UserMessage
 #: Captured before any fixture patches ``httpx.AsyncClient`` (the fake client
 #: must build a real one without recursing through the patch).
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+#: A real (2x2) PNG. Image tests need decodable bytes: uploads are normalized.
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="
+)
+
+
+def png_data_url() -> str:
+    """The test PNG wrapped as the base64 data URL the upload endpoints take."""
+    return "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()
 
 
 # ── fake OpenAI-compatible endpoint ────────────────────────────────────────
