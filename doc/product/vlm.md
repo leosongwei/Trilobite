@@ -67,11 +67,11 @@ models:
 - 已发送的消息里，图片显示在文字下方（换行）。
 - 编辑重发带图消息时，编辑区展示原图缩略图：可删除任一旧图、可新上传追加（"+" 按钮或直接在编辑框内 Ctrl+V 粘贴剪切板图片）；确认后按列表保存（保留的旧图以文件名引用，无需重传字节）。编辑对话框仅在当前模型支持视觉时提供上传入口。
 - 点击消息中的图片会弹出深色遮罩层，居中显示大图；点击遮罩背景或按 `Esc` 关闭，右上角有 ✕ 按钮。
-- 仅主 session（非 subagent）显示图片按钮；运行中禁用。
+- 仅主 session（非 subagent）显示图片按钮；**运行中（steering）同样可用**（按钮不置灰、粘贴照样收图）。
 
 ## 后端行为
 
-- `/api/sessions/{id}/message` 接收 `message` 和可选的 `images` 数组。
+- `/api/sessions/{id}/message` 接收 `message` 和可选的 `images` 数组；附件保存与 `enable_vl` 判断在 start / steer 两条路径上共用——运行中发送即 steering，图片随这条 user 消息一起进历史（`steer()` 与 `start()` 同形），下一个 turn 的模型就能看到。压缩期间到达的带图 steering 被 re-append 到 compact marker 之后时，图片一并保留。
 - 图片写入 `sessions/<id>/images/<hash>.ext`，`hash` 是文件内容 SHA256 的前 12 位十六进制字符。
 - `UserMessage` 保存 `Image` 元数据，历史文件只引用文件名，不内嵌 base64。
 - `History.get_api_messages(image_dir=..., enable_vl=...)` 在构造 LLM 请求时把图片编码为 OpenAI 兼容的 `image_url` content part（每张图前面另有一条 `<image path=.../>` 标记，见下节）。

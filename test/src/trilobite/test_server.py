@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fastapi.staticfiles import StaticFiles as _StaticFiles
 
+from helpers import png_data_url, users_of
 from src.trilobite.agent import Agent
 from src.trilobite.agent_primary import PrimaryAgent
 from src.trilobite.agent_subagent import SubagentAgent
@@ -77,6 +78,11 @@ async def client(server_state):
 def _track(server_state, agent: Agent) -> Agent:
     server_state.created.append(agent)
     return agent
+
+
+def _mark_running(agent: Agent) -> None:
+    """Seam: put a session in the "run in flight" state (steering path)."""
+    agent._broker.set_running(True)
 
 
 async def _create_session(
@@ -358,3 +364,63 @@ class TestForkSession:
             json={"message_id": model._id, "message": "branched"},
         )
         assert resp.status_code == 400
+
+
+class TestSendMessage:
+    async def test_steer_saves_image_attachments(
+        self, client, server_state, tmp_path
+    ):
+        server_state.config["models"][0]["enable_vl"] = True
+        work = tmp_path / "work"
+        work.mkdir()
+        agent = _build_agent(server_state, work, "s_steer")
+        _mark_running(agent)
+
+        resp = await client.post(
+            f"/api/sessions/{agent.name}/message",
+            json={
+                "message": "look here",
+                "images": [
+                    {
+                        "mime_type": "image/png",
+                        "data_url": png_data_url(),
+                        "original_name": "shot.png",
+                    }
+                ],
+            },
+        )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "steered"}
+        steer = users_of(agent)[-1]
+        assert steer.content == "look here"
+        assert [img.original_name for img in steer.images] == ["shot.png"]
+        assert (agent.session_dir / "images" / steer.images[0].filename).exists()
+
+    async def test_steer_drops_attachments_when_vl_is_off(
+        self, client, server_state, tmp_path
+    ):
+        work = tmp_path / "work"
+        work.mkdir()
+        agent = _build_agent(server_state, work, "s_steer_novl")
+        assert agent.enable_vl is False
+        _mark_running(agent)
+
+        resp = await client.post(
+            f"/api/sessions/{agent.name}/message",
+            json={
+                "message": "look here",
+                "images": [
+                    {
+                        "mime_type": "image/png",
+                        "data_url": png_data_url(),
+                        "original_name": "shot.png",
+                    }
+                ],
+            },
+        )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "steered"}
+        assert users_of(agent)[-1].images == []
+        assert not (agent.session_dir / "images").exists()

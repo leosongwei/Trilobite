@@ -920,16 +920,6 @@ async def send_message(name: str, req: MessageRequest):
     agent = _get_or_create_agent(name)
     if agent.is_sealed():
         raise HTTPException(status_code=409, detail="subagent session has ended, no longer accepts input")
-    # "/compact" needs no special casing here: it rides this endpoint as plain
-    # text (start or steer), so it can also queue behind an in-flight run; the
-    # agent turns it into the compaction turn when the run loop reads it.
-    if agent.is_running():
-        # Steering only carries text; attached images are ignored mid-run.
-        await agent.steer(req.message)
-        return {"status": "steered"}
-    # The agent runs as an independent task; the HTTP response returns
-    # immediately. Output is delivered through the /stream subscription
-    # endpoint, so closing the browser never cancels an in-progress run.
     if not agent.enable_vl:
         # Image support is disabled for the session's current model: do not
         # save new attachments, but keep any images already stored in the
@@ -938,6 +928,15 @@ async def send_message(name: str, req: MessageRequest):
     images: list[Image] = []
     for att in req.images or []:
         images.append(_save_attachment(agent.session_dir, att))
+    # "/compact" needs no special casing here: it rides this endpoint as plain
+    # text (start or steer), so it can also queue behind an in-flight run; the
+    # agent turns it into the compaction turn when the run loop reads it.
+    if agent.is_running():
+        await agent.steer(req.message, images=images or None)
+        return {"status": "steered"}
+    # The agent runs as an independent task; the HTTP response returns
+    # immediately. Output is delivered through the /stream subscription
+    # endpoint, so closing the browser never cancels an in-progress run.
     await agent.start(req.message, images=images or None)
     return {"status": "started"}
 

@@ -18,6 +18,7 @@ from helpers import (
     event_types,
     first_event,
     models_of,
+    PNG_BYTES,
     run_and_collect,
     tool_names,
     users_of,
@@ -25,6 +26,7 @@ from helpers import (
     wait_for_idle,
 )
 from src.trilobite.agent import Agent
+from src.trilobite.image_storage import save_image
 from src.trilobite.messages import CompactMarker, ModelMessage, SystemMessage, UserMessage
 from src.trilobite.permission import AgentPermission, PrimaryPermission
 from src.trilobite.prompts import IMAGE_READ_PROMPT
@@ -257,6 +259,36 @@ class TestAgent:
         assert agent.history.raw[-1].content == "steered answer"
         second = json.dumps(llm.requests[1]["messages"], ensure_ascii=False)
         assert "answer me too" in second
+
+    async def test_steer_carries_image_attachments_into_the_next_turn(
+        self, make_agent, llm, config
+    ):
+        config["models"][0]["enable_vl"] = True
+        agent = stub_agent(make_agent)
+        image = save_image(agent.session_dir, PNG_BYTES, "image/png", "shot.png")
+        assert image is not None
+        llm.tool_calls([("bash", {"command": "sleep 0.2"})])
+        llm.text("saw the picture")
+
+        queue, _ = await agent.attach_subscriber()
+        await agent.start("run a command")
+        await wait_for_event(queue, "tool_start")
+        await agent.steer("look at this", images=[image])
+        await wait_for_idle(agent)
+        events = await drain(queue)
+        agent.detach_subscriber(queue)
+
+        steer_event = first_event(events, "user")
+        assert steer_event["images"] == [image.to_frontend_dict()]
+        assert users_of(agent)[-1].images == [image]
+        parts = [
+            part
+            for msg in llm.requests[1]["messages"]
+            if isinstance(msg.get("content"), list)
+            for part in msg["content"]
+            if part.get("type") == "image_url"
+        ]
+        assert len(parts) == 1
 
     async def test_cancel_hard_stops_the_run(self, make_agent, llm):
         agent = stub_agent(make_agent)

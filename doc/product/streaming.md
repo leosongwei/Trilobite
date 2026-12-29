@@ -28,7 +28,7 @@ per-session 事件总线，维护：
 
 ### Agent (`src/trilobite/agent.py`)
 
-* `start(message)` / `steer(message)`：async，都 append 一条 user 消息并发 `user` 事件。`start` 停机时调用，启动新 run task；`steer` 仅 run 进行中调用，消息直接落 history，run 循环在下一个 turn 边界（续跑判断）拾取。
+* `start(message, images)` / `steer(message, images)`：async，都 append 一条 user 消息（含可选图片附件）并发 `user` 事件（带 `images`）。`start` 停机时调用，启动新 run task；`steer` 仅 run 进行中调用，消息直接落 history，run 循环在下一个 turn 边界（续跑判断）拾取。
 * `run()`：不再接收 queue 参数，通过 `send_stream_event` → `broker.publish` 广播；run 结束在 `finally` 中兜底清除 running 标志。
 * 工具批执行在 `ToolRunner`（`src/trilobite/agent_tools.py`）：`Agent.run()` 只拿到一个 `BatchOutcome`（是否关了 WI）；虚拟工具按名查 `virtual_tools()` 表，其余工具落到 `execute_tool`。
 * **流式回合统一重试**：任意 HTTP 错误、流无完成信号断开（无 `[DONE]`/finish reason）、或空完成（无 content 且无 tool_calls）都走同一重试循环（`ModelClient.stream_turn`，`src/trilobite/model_client.py`）——丢弃本回合部分输出、重发相同请求，每次重试广播 `status` 横幅（含异常原因）+ `turn_restart` 事件，上限 `max_stream_retries`（默认 10，含首次）。详见 [llm_transport.md](./llm_transport.md)。
@@ -38,7 +38,7 @@ per-session 事件总线，维护：
 
 ### 端点 (`src/trilobite/server.py`)
 
-* `POST /api/sessions/{id}/message`：running 则 steer 返回 `{status:"steered"}`，否则 start 返回 `{status:"started"}`。**不返回流**。
+* `POST /api/sessions/{id}/message`：running 则 steer 返回 `{status:"steered"}`，否则 start 返回 `{status:"started"}`。**不返回流**。附件保存（及 `enable_vl` 关闭时丢弃新附件）对 start / steer 一视同仁。
 * `GET /api/sessions/{id}/stream`：SSE 订阅。连接时发 `init`，随后持续推送事件，空闲时发 `: keepalive` 心跳；`done/cancelled/error` 后保持连接以等待下一个 run。响应带 `Cache-Control: no-store`（所有 `/api/*` 响应均禁止缓存，避免浏览器启发式缓存中断的流）。
 
 ## SSE 事件协议
@@ -46,7 +46,7 @@ per-session 事件总线，维护：
 | 事件 | 字段 | 说明 |
 |---|---|---|
 | `init` | `history, is_running, token_count, max_context_tokens, additional_dirs` | 连接时首发，前端据此重建对话与状态 |
-| `user` | `id, text, user_seq` | 用户消息（start/steer 时发），前端据此渲染用户气泡；`id` 为该消息的消息 id（revert 用），`user_seq` 为在真实 user 消息中的序号 |
+| `user` | `id, text, images, user_seq` | 用户消息（start/steer 时发），前端据此渲染用户气泡；`id` 为该消息的消息 id（revert 用），`images` 为附件元数据列表（无图时缺省），`user_seq` 为在真实 user 消息中的序号 |
 | `user_edit` | `message_id, text` | revert 编辑尚未被模型读取的 steer 消息时发（消息已在 history 但模型未读到），前端按 `message_id` 就地更新对应 user 气泡 |
 | `turn` | -- | 一个 LLM 回合开始，置 `is_running=true` |
 | `turn_restart` | -- | 流式回合失败重试：丢弃本回合已流出的部分输出（坏思维链/截断正文/工具片段），开启新的回合泡泡，`is_running` 不变 |

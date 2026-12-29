@@ -44,7 +44,6 @@
         v-if="enableVl && !state.isSubagent"
         @click="imageInput?.click()"
         title="Add image"
-        :disabled="state.isStreaming"
       >
         <span class="ms ms-attach-file"></span>
       </button>
@@ -179,7 +178,7 @@ async function onImageSelect(event: Event) {
 }
 
 async function onPaste(event: ClipboardEvent) {
-  if (!enableVl.value || state.isStreaming || state.isSubagent) return
+  if (!enableVl.value || state.isSubagent) return
   const items = event.clipboardData?.items
   if (!items) return
   let hasImage = false

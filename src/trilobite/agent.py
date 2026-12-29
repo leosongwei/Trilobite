@@ -705,7 +705,7 @@ class Agent(ABC):
                 return True
         return False
 
-    def _collect_pending_steers(self) -> list[str]:
+    def _collect_pending_steers(self) -> list[UserMessage]:
         """Real user messages that arrived after the compact prompt.
 
         During a compact turn the user may steer; those messages land after the
@@ -725,12 +725,12 @@ class Agent(ABC):
         if prompt_idx < 0:
             return []
         return [
-            m.content for m in raw[prompt_idx + 1:]
+            m for m in raw[prompt_idx + 1:]
             if isinstance(m, UserMessage) and not m.compact_summary and not m.is_compact_prompt
             and not m.is_mode_notification
         ]
 
-    def _finalize_compaction(self, summary: str) -> list[str]:
+    def _finalize_compaction(self, summary: str) -> list[UserMessage]:
         """Rebuild the context after a compaction turn.
 
         Drops a contentless :class:`CompactMarker` (the API-context boundary),
@@ -905,9 +905,14 @@ class Agent(ABC):
                     pending_steers = self._finalize_compaction(model.content)
                     for s in pending_steers:
                         user_seq = self._count_user_messages()
-                        user = UserMessage(s)
-                        self.history.append(user)
-                        await self.send_stream_event({"type": "user", "id": user._id, "text": s, "user_seq": user_seq})
+                        user = self.add_user_message(s.content, images=s.images or None)
+                        await self.send_stream_event({
+                            "type": "user",
+                            "id": user._id,
+                            "text": s.content,
+                            "images": [img.to_frontend_dict() for img in s.images] or None,
+                            "user_seq": user_seq,
+                        })
                     self.state.persist_token_count(self._token_count)
                     await self._broker.commit(len(self.history.raw))
                     await self.send_stream_event({"type": "compact"})
@@ -1039,7 +1044,7 @@ class Agent(ABC):
                 self._auto_slot_held = False
                 self._limiter.release()
 
-    async def steer(self, message: str):
+    async def steer(self, message: str, images: list[Image] | None = None):
         """Append a steering user message mid-run.
 
         The message goes straight into history (no queue): the run loop is
@@ -1048,9 +1053,14 @@ class Agent(ABC):
         never splitting tool_calls from their results.
         """
         user_seq = self._count_user_messages()
-        user = UserMessage(message)
-        self.history.append(user)
-        await self.send_stream_event({"type": "user", "id": user._id, "text": message, "user_seq": user_seq})
+        user = self.add_user_message(message, images=images)
+        await self.send_stream_event({
+            "type": "user",
+            "id": user._id,
+            "text": message,
+            "images": [img.to_frontend_dict() for img in (images or [])] or None,
+            "user_seq": user_seq,
+        })
 
     def add_user_message(self, message: str, images: list[Image] | None = None) -> UserMessage:
         user = UserMessage(message, images=images)
