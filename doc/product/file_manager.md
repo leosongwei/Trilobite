@@ -108,7 +108,7 @@ grep -E "^def .*\(self\):$" app.py
 |---|---|---|
 | GET | `/api/sessions/{name}/fs/list?path=<dir>` | 列单个目录的内容（懒加载，展开目录时按需请求） |
 | GET | `/api/sessions/{name}/fs/file?path=` | 读文件全文 |
-| GET | `/api/sessions/{name}/fs/image?path=` | 取图片字节（图片查看用） |
+| GET | `/api/sessions/{name}/fs/image?path=` | 取图片字节（图片查看、回复正文里的 markdown 图片） |
 | GET | `/api/sessions/{name}/fs/diff?path=&base=<ref>` | 文件 vs 基线的 diff（`DiffRow[]`，`base` 省略则自动探测） |
 | PUT | `/api/sessions/{name}/fs/file` | 保存文件（body: `{path, content}`） |
 
@@ -153,6 +153,7 @@ grep -E "^def .*\(self\):$" app.py
 * 直接返回图片字节 + 对应的 `Content-Type`（`ext_to_mime`）。扩展名白名单：`png/jpg/jpeg/gif/webp/bmp/ico/avif/svg`，其它文件 400 "not an image file"；文件不存在 404；超过 20 MB 返回 413。
 * 前端只用 `<img>` 显示（`<img>` 里的 SVG 不执行脚本）；SVG 响应额外带 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`，直接打开该 URL 也不会跑脚本。响应带 `X-Content-Type-Options: nosniff`。
 * 与其它 `/api/*` 一样 `no-store`，前端在 URL 上加 `v=<n>` 参数，文件在磁盘上变化后重新请求。
+* 回复正文里的 markdown 图片也走这个端点（`path` 是模型写的路径，`/tmp/...` 或项目文件；见 `doc/product/vlm.md`），那条路径不带 `v`。
 
 #### `GET /fs/diff?path=&base=<ref>`
 

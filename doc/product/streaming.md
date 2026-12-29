@@ -131,7 +131,7 @@ per-session 事件总线，维护：
 
 只有 assistant 正文走 `renderMarkdown` → `v-html` → MathJax 的完整链路：
 
-* `renderMarkdown`（`markdown.ts`）先把 `$$…$$`/`$…$` 提取成占位符保护起来，`marked` 转完 HTML 再还原成 MathJax 风格的 `\[…\]`/`\(…\)`，避免被 marked 破坏。第二个参数 `{imageSrc}` 是给图片目标的解析器（`TurnBlock` 用它把回复里指向会话 `/tmp` 的 markdown 图片接到 `GET /api/sessions/{name}/tmp/{path}`，见 `doc/product/vlm.md`），不传则图片按原样渲染。
+* `renderMarkdown`（`markdown.ts`）先把 `$$…$$`/`$…$` 提取成占位符保护起来，`marked` 转完 HTML 再还原成 MathJax 风格的 `\[…\]`/`\(…\)`，避免被 marked 破坏。第二个参数 `{imageSrc}` 是给图片目标的解析器（`TurnBlock` 用它把回复里指向会话的 markdown 图片接到会话的图片端点——已存档的走 `GET /api/sessions/{name}/images/{文件名}`，其余走 `GET /api/sessions/{name}/fs/image?path=`，见 `doc/product/vlm.md`），不传则图片按原样渲染。
 * 删除线只认成对的 `~~`：GFM 还允许单个 `~` 作分隔符，于是正文里当普通字符用的 `~`（区间 `3~5 个……1~2 秒`、路径 `在~/.config 和 ~/dev 下`）会被配成一对，把中间一大段文字整片划掉。`markdown.ts` 用一个 `marked` 的 `del` 分词器（只在 `src` 以 `~~` 开头时放行给 marked 自带的实现，其余返回 `undefined` 让 `~` 落回普通文本）关掉单 `~` 删除线。
 * MathJax（`mathjax.ts` 的 `typesetMath`）在已渲染的 DOM 上把分隔符渲染成 CHTML 公式。**作用域只限 `.markdown-body` 元素**（即 assistant 正文），由 `ChatView` 在每次 typeset 前用 `querySelectorAll('.markdown-body')` 收集目标传入，而**不是**整个 `chat` 容器。
 * 之所以收窄作用域：工具调用小标题（`[bash: echo $HOME]`、`[grep: foo$]`）、思考块、用户消息、diff 文本都是纯文本插值（`{{ }}`，不走 markdown），其中的 `$` 若被 MathJax 扫到会被误判为内联公式分隔符而错乱渲染。收窄到正文后这些区域不再被数学化。

@@ -5,6 +5,7 @@
 // source/images/<filename> and copied into the archive next to the page.
 
 import type { ChatItem, DiffRow, ToolDisplay, TurnItem, UserItem } from '../types'
+import { sessionImagePath } from '../api'
 import { renderMarkdown } from './markdown'
 
 export interface ExportMeta {
@@ -15,11 +16,11 @@ export interface ExportMeta {
   exportedAt: Date
 }
 
-/** A picture a reply showed from the session's scratch dir (`/tmp`). */
-export interface ExportTmpImage {
+/** A picture a reply showed from inside the session (scratch dir or workspace). */
+export interface ExportReplyImage {
   /** File name the picture has inside the archive's source/images/. */
   name: string
-  /** Its path relative to the session's scratch dir (`/tmp/<path>`). */
+  /** The path the reply pointed at (served through the session's image endpoint). */
   path: string
 }
 
@@ -27,8 +28,8 @@ export interface ExportResult {
   html: string
   /** Image filenames the page references; they belong in source/images/. */
   images: string[]
-  /** Scratch-dir pictures markdown replies pointed at (same directory). */
-  tmpImages: ExportTmpImage[]
+  /** Pictures markdown replies pointed at (same directory). */
+  replyImages: ExportReplyImage[]
 }
 
 // Tool results up to this many lines stay unfolded when the page opens.
@@ -173,37 +174,40 @@ function renderUser(item: UserItem, images: Set<string>): string {
 }
 
 /**
- * Maps the `/tmp` image targets of a reply onto files in the archive: the chat
- * view serves them from the session's scratch dir, which is not exported, so
- * they are copied into source/images/ under a name of their own (two nested
- * paths may share a file name).
+ * Maps the session image paths of a reply (the scratch dir the model calls
+ * `/tmp`, and workspace files) onto files in the archive: the chat view serves
+ * them from the session, which is not exported, so they are copied into
+ * source/images/ under a name of their own (two nested paths may share a file
+ * name).
  */
-function collectTmpImages() {
+function collectReplyImages() {
   const names = new Map<string, string>()
   return {
     /** Archive-relative URL for a markdown image target, or null to keep it. */
     src(target: string): string | null {
-      const path = target.trim()
-      if (!path.startsWith('/tmp/')) return null
-      const rel = path.slice('/tmp/'.length)
-      if (!rel) return null
-      let name = names.get(rel)
+      const path = sessionImagePath(target)
+      if (!path) return null
+      let name = names.get(path)
       if (!name) {
-        const base = rel.split('/').pop() || 'image'
-        name = `tmp-${names.size + 1}-${base.replace(/[^A-Za-z0-9._-]/g, '_')}`
-        names.set(rel, name)
+        const base = path.split('/').pop() || 'image'
+        name = `img-${names.size + 1}-${base.replace(/[^A-Za-z0-9._-]/g, '_')}`
+        names.set(path, name)
       }
       return `source/images/${encodeURIComponent(name)}`
     },
-    list(): ExportTmpImage[] {
+    list(): ExportReplyImage[] {
       return [...names].map(([path, name]) => ({ name, path }))
     },
   }
 }
 
-type TmpImageCollector = ReturnType<typeof collectTmpImages>
+type ReplyImageCollector = ReturnType<typeof collectReplyImages>
 
-function renderTurn(turn: TurnItem, tmpImages: TmpImageCollector, images: Set<string>): string {
+function renderTurn(
+  turn: TurnItem,
+  replyImages: ReplyImageCollector,
+  images: Set<string>,
+): string {
   const parts: string[] = []
   if (turn.thinking) {
     parts.push(
@@ -215,8 +219,8 @@ function renderTurn(turn: TurnItem, tmpImages: TmpImageCollector, images: Set<st
   }
   if (turn.text) {
     // A picture the turn archived is a file in the session's image store and
-    // is copied like a user attachment; only unarchived scratch paths need a
-    // tmp-dir fetch.
+    // is copied like a user attachment; a reference the turn did not archive
+    // is fetched from the session's image endpoint.
     const html = renderMarkdown(turn.text, {
       imageSrc: (src) => {
         const archived = turn.imageRefs?.[src.trim()]
@@ -224,7 +228,7 @@ function renderTurn(turn: TurnItem, tmpImages: TmpImageCollector, images: Set<st
           images.add(archived)
           return `source/images/${encodeURIComponent(archived)}`
         }
-        return tmpImages.src(src)
+        return replyImages.src(src)
       },
     })
     parts.push(`<div class="message assistant markdown-body">${html}</div>`)
@@ -235,7 +239,7 @@ function renderTurn(turn: TurnItem, tmpImages: TmpImageCollector, images: Set<st
 
 export function buildExportHtml(items: ChatItem[], meta: ExportMeta): ExportResult {
   const images = new Set<string>()
-  const tmpImages = collectTmpImages()
+  const replyImages = collectReplyImages()
   const body: string[] = []
 
   for (const item of items) {
@@ -244,7 +248,7 @@ export function buildExportHtml(items: ChatItem[], meta: ExportMeta): ExportResu
         body.push(renderUser(item, images))
         break
       case 'turn':
-        body.push(renderTurn(item, tmpImages, images))
+        body.push(renderTurn(item, replyImages, images))
         break
       case 'error':
         body.push(`<div class="message error">${escapeHtml(item.content)}</div>`)
@@ -284,5 +288,5 @@ ${body.join('\n')}
 </body>
 </html>
 `
-  return { html, images: [...images], tmpImages: tmpImages.list() }
+  return { html, images: [...images], replyImages: replyImages.list() }
 }

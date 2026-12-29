@@ -4,28 +4,33 @@ import hashlib
 import io
 import mimetypes
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
 from PIL import Image as PILImage
 
+from src.trilobite.file_access import resolve_file_path
 from src.trilobite.messages import Image
 from src.trilobite.sandbox import session_tmp_dir
 
 # Raster formats the completions API accepts as image_url content parts.
 _API_IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 
-#: Largest picture accepted anywhere: uploads, scratch-dir serving and
-#: archiving the pictures a reply points at (bytes).
+#: Largest picture accepted anywhere: uploads, reply-image archiving and the
+#: image endpoints (bytes).
 MAX_IMAGE_SIZE = 20 * 1024 * 1024
 
-#: Suffixes the scratch-dir endpoint serves and archiving accepts: the raster
-#: formats a browser renders as a picture (an SVG would run script when opened
-#: directly).
-SCRATCH_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+#: Raster suffixes: the formats a browser renders as a picture and archiving
+#: accepts (an SVG would run script when opened directly).
+RASTER_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
 
 #: Markdown image syntax: captures the target of ``![alt](target "title")``.
 _MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)")
+
+#: A URL scheme (``http:``, ``data:``, ...): the browser loads such a target
+#: itself, so the session never resolves it.
+_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 
 # Explicit overrides for common image types so the extension is predictable
 # regardless of platform quirks in ``mimetypes.guess_extension``.
@@ -232,43 +237,93 @@ def save_image(
     )
 
 
-def archive_scratch_images(session_dir: Path, text: str) -> dict[str, str]:
-    """Archive the scratch-dir pictures a message text points at.
+def archive_reply_images(
+    session_dir: Path,
+    text: str,
+    working_dir: Path | None = None,
+    additional_dirs: Sequence[Path] | None = None,
+) -> dict[str, str]:
+    """Archive the session pictures a message text points at.
 
-    A reply embeds a picture by the session scratch path the model knows
-    (``![chart](/tmp/chart.png)``). That path is not stable -- a later turn can
-    write different bytes to the same name -- so the bytes are copied into the
-    session's content-addressed ``images/`` store *now*, and the message keeps
-    the mapping ``{"/tmp/chart.png": "<hash>.<ext>"}``. Re-rendering the message
-    later then resolves to the picture as it was when it was written, from an
-    immutable hash-named URL.
+    A reply embeds a picture by a path the model knows: the session scratch dir
+    (``![chart](/tmp/chart.png)``) or a workspace file
+    (``![chart](docs/chart.png)``). Neither is stable -- the scratch path may be
+    overwritten by a later turn and the workspace file edited -- so the bytes
+    are copied into the session's content-addressed ``images/`` store *now*, and
+    the message keeps the mapping ``{"<target>": "<hash>.<ext>"}``. Re-rendering
+    the message later then resolves to the picture as it was when it was
+    written, from an immutable hash-named URL.
 
-    Targets outside the scratch dir, missing files, non-images and pictures
-    that cannot be normalized are skipped -- such a reference simply stays a
-    scratch-path reference. Storing is content-addressed, so a picture that is
-    already archived is reused rather than written twice.
+    Targets that resolve outside the session (missing files, non-images,
+    pictures that cannot be normalized, paths outside the workspace and its
+    additional dirs) are skipped -- such a reference stays a path reference.
+    Storing is content-addressed, so a picture that is already archived is
+    reused rather than written twice.
     """
     tmp_dir = session_tmp_dir(session_dir).resolve()
     refs: dict[str, str] = {}
     for match in _MARKDOWN_IMAGE_RE.finditer(text):
         target = match.group(1).strip()
-        if not target.startswith("/tmp/") or target in refs:
+        if target in refs:
             continue
-        filename = _archive_scratch_file(session_dir, tmp_dir, target)
+        path = _resolve_reply_target(target, tmp_dir, working_dir, additional_dirs)
+        if path is None:
+            continue
+        filename = _archive_image_file(session_dir, path)
         if filename:
             refs[target] = filename
     return refs
 
 
-def _archive_scratch_file(session_dir: Path, tmp_dir: Path, target: str) -> str | None:
-    """Copy one scratch-dir picture into ``images/``; returns its hash name."""
-    rel = target[len("/tmp/"):]
-    if not rel or ".." in Path(rel).parts:
+def _resolve_reply_target(
+    target: str,
+    tmp_dir: Path,
+    working_dir: Path | None,
+    additional_dirs: Sequence[Path] | None,
+) -> Path | None:
+    """The host path a reply's markdown image target names, or ``None``.
+
+    ``/tmp/...`` is the session's own scratch dir, except when the workspace
+    itself lives under ``/tmp``: then the real workspace path wins (the tools
+    see it that way too). Anything else is a workspace path resolved like the
+    file tools do, so it must stay inside the working dir or one of the
+    additional dirs (a path needing a permission prompt is not archived -- the
+    reference keeps pointing at the file).
+    """
+    if target.startswith("//") or _SCHEME_RE.match(target):
         return None
-    path = (tmp_dir / rel).resolve()
-    if not path.is_relative_to(tmp_dir) or not path.is_file():
+    if target.startswith("/tmp/"):
+        rel = target[len("/tmp/"):]
+        if not rel or ".." in Path(rel).parts:
+            return None
+        workspace = _workspace_picture(target, working_dir, additional_dirs)
+        if workspace is not None:
+            return workspace
+        return (tmp_dir / rel).resolve()
+    return _workspace_picture(target, working_dir, additional_dirs)
+
+
+def _workspace_picture(
+    target: str,
+    working_dir: Path | None,
+    additional_dirs: Sequence[Path] | None,
+) -> Path | None:
+    """A target inside the workspace / additional dirs, or ``None``."""
+    if working_dir is None:
         return None
-    if path.suffix.lower() not in SCRATCH_IMAGE_EXTS:
+    dirs = list(additional_dirs or ())
+    path, error, permission = resolve_file_path(target, Path(working_dir), dirs)
+    if error or permission or path is None:
+        return None
+    roots = [Path(working_dir), *dirs]
+    if not any(path.is_relative_to(root.resolve()) for root in roots):
+        return None
+    return path
+
+
+def _archive_image_file(session_dir: Path, path: Path) -> str | None:
+    """Copy one picture into ``images/``; returns its content-hash name."""
+    if not path.is_file() or path.suffix.lower() not in RASTER_IMAGE_EXTS:
         return None
     try:
         if path.stat().st_size > MAX_IMAGE_SIZE:

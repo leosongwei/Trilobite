@@ -18,7 +18,7 @@ from src.trilobite.agent_tools import ToolRunner
 from src.trilobite.broker import StreamBroker
 from src.trilobite.compaction import should_compact, build_compact_prompt
 from src.trilobite.history import MessageList, TurnsView
-from src.trilobite.image_storage import archive_scratch_images
+from src.trilobite.image_storage import archive_reply_images
 from src.trilobite.model_client import ModelClient
 from src.trilobite.messages import (
     CompactMarker,
@@ -1279,15 +1279,22 @@ class Agent(ABC):
             )
 
     def _archive_turn_images(self, model: ModelMessage) -> None:
-        """Archive the scratch-dir pictures a reply points at.
+        """Archive the session pictures a reply points at.
 
-        A reply embeds a picture by its session scratch path
-        (``![chart](/tmp/chart.png)``), which a later turn can overwrite. The
-        bytes are copied into the session's content-addressed ``images/`` store
-        and the mapping is kept on the message (``image_refs``), so history
-        always renders the picture as it was when the reply was written.
+        A reply embeds a picture by a path the model knows -- its session
+        scratch dir (``![chart](/tmp/chart.png)``) or a workspace file
+        (``![chart](docs/chart.png)``). Both can change after the fact (a later
+        turn overwrites the scratch name, an edit rewrites the file). The bytes
+        are copied into the session's content-addressed ``images/`` store and
+        the mapping is kept on the message (``image_refs``), so history always
+        renders the picture as it was when the reply was written.
         """
-        model.image_refs = archive_scratch_images(self.session_dir, model.content)
+        model.image_refs = archive_reply_images(
+            self.session_dir,
+            model.content,
+            Path(self.working_dir),
+            self.all_additional_dirs,
+        )
 
     async def _summarize_and_exit(self) -> None:
         """Produce a final summary turn after an interrupt, then exit.

@@ -6,8 +6,8 @@ export type ImageSrcResolver = (src: string) => string | null
 export interface MarkdownOptions {
   /**
    * Resolves image targets that mean nothing to the browser (`/tmp/chart.png`
-   * in a reply, `/tmp/<hash>.png` in a WI description) to a URL the page can
-   * load. Without it, targets are rendered as written.
+   * or `docs/chart.png` in a reply, `/tmp/<hash>.png` in a WI description) to a
+   * URL the page can load. Without it, targets are rendered as written.
    */
   imageSrc?: ImageSrcResolver
 }

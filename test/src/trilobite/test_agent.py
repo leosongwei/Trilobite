@@ -176,6 +176,23 @@ class TestAgent:
         assert "image_refs" not in api
         assert "![chart](/tmp/chart.png)" in api["content"]
 
+    async def test_reply_pictures_are_archived_from_the_workspace(
+        self, make_agent, llm
+    ):
+        agent = stub_agent(make_agent)
+        (Path(agent.working_dir) / "pics").mkdir(parents=True, exist_ok=True)
+        buf = io.BytesIO()
+        PILImage.new("RGB", (4, 4), (30, 40, 200)).save(buf, format="PNG")
+        picture = buf.getvalue()
+        (Path(agent.working_dir) / "pics" / "chart.png").write_bytes(picture)
+
+        llm.text("here it is ![chart](pics/chart.png)", usage=5)
+        events = await run_and_collect(agent, "draw a chart")
+
+        refs = first_event(events, "turn_images")["image_refs"]
+        filename = refs["pics/chart.png"]
+        assert (agent.session_dir / "images" / filename).read_bytes() == picture
+
     async def test_tool_call_runs_and_its_result_is_fed_back(self, make_agent, llm):
         agent = stub_agent(make_agent)
         llm.tool_calls([("write", {"filename": "note.txt", "content": "hello\n"})], usage=10)
