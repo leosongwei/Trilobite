@@ -302,6 +302,15 @@ function handleSSEEvent(event: SSEEvent) {
       newTurn()
       break
 
+    case 'turn_images': {
+      // The reply's `/tmp/...` pictures were archived when the turn was
+      // committed: point the live view at the archived copies (hash-named, so
+      // a picture regenerated later cannot change what this turn shows).
+      const turn = getCurrentTurn()
+      if (turn) turn.imageRefs = event.image_refs
+      break
+    }
+
     case 'compact': {
       // Compaction just finished: close the streamed summary turn and insert
       // the divider so the live view matches the rebuilt history on refresh.
@@ -581,6 +590,7 @@ function parseHistory(history: HistoryMessage[]): ChatItem[] {
         thinking: msg.reasoning_content || '',
         text: msg.content || '',
         tools: [],
+        imageRefs: msg.image_refs,
       }
 
       if (msg.tool_calls && msg.tool_calls.length > 0) {
@@ -1112,7 +1122,7 @@ export function useStore() {
     if (!id) return
     const s = state.sessions.find((x) => x.id === id)
     const name = s?.name || state.subagentDescription || id
-    const { html, images, tmpImages } = buildExportHtml(state.chatItems, {
+    const { html, images, replyImages } = buildExportHtml(state.chatItems, {
       name,
       session: id,
       workingDir: s?.working_dir ?? '',
@@ -1133,10 +1143,10 @@ export function useStore() {
         data: new Uint8Array(await res.arrayBuffer()),
       })
     }
-    // Pictures a reply showed from the session's /tmp: fetched from the same
-    // endpoint that served them in the chat view.
-    for (const img of tmpImages) {
-      const res = await api.getTmpImage(id, img.path)
+    // Pictures a reply showed from inside the session (its /tmp or workspace):
+    // fetched from the same endpoint that served them in the chat view.
+    for (const img of replyImages) {
+      const res = await api.getSessionImage(id, img.path)
       if (!res.ok) continue
       entries.push({
         name: `${folder}/source/images/${img.name}`,

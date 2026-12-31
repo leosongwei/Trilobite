@@ -3,16 +3,34 @@ from __future__ import annotations
 import hashlib
 import io
 import mimetypes
+import re
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
 from PIL import Image as PILImage
 
+from src.trilobite.file_access import resolve_file_path
 from src.trilobite.messages import Image
 from src.trilobite.sandbox import session_tmp_dir
 
 # Raster formats the completions API accepts as image_url content parts.
 _API_IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+#: Largest picture accepted anywhere: uploads, reply-image archiving and the
+#: image endpoints (bytes).
+MAX_IMAGE_SIZE = 20 * 1024 * 1024
+
+#: Raster suffixes: the formats a browser renders as a picture and archiving
+#: accepts (an SVG would run script when opened directly).
+RASTER_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+
+#: Markdown image syntax: captures the target of ``![alt](target "title")``.
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)")
+
+#: A URL scheme (``http:``, ``data:``, ...): the browser loads such a target
+#: itself, so the session never resolves it.
+_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 
 # Explicit overrides for common image types so the extension is predictable
 # regardless of platform quirks in ``mimetypes.guess_extension``.
@@ -217,3 +235,111 @@ def save_image(
         original_name=original_name or filename,
         date=date,
     )
+
+
+def archive_reply_images(
+    session_dir: Path,
+    text: str,
+    working_dir: Path | None = None,
+    additional_dirs: Sequence[Path] | None = None,
+) -> dict[str, str]:
+    """Archive the session pictures a message text points at.
+
+    A reply embeds a picture by a path the model knows: the session scratch dir
+    (``![chart](/tmp/chart.png)``) or a workspace file
+    (``![chart](docs/chart.png)``). Neither is stable -- the scratch path may be
+    overwritten by a later turn and the workspace file edited -- so the bytes
+    are copied into the session's content-addressed ``images/`` store *now*, and
+    the message keeps the mapping ``{"<target>": "<hash>.<ext>"}``. Re-rendering
+    the message later then resolves to the picture as it was when it was
+    written, from an immutable hash-named URL.
+
+    Targets that resolve outside the session (missing files, non-images,
+    pictures that cannot be normalized, paths outside the workspace and its
+    additional dirs) are skipped -- such a reference stays a path reference.
+    Storing is content-addressed, so a picture that is already archived is
+    reused rather than written twice.
+    """
+    tmp_dir = session_tmp_dir(session_dir).resolve()
+    refs: dict[str, str] = {}
+    for match in _MARKDOWN_IMAGE_RE.finditer(text):
+        target = match.group(1).strip()
+        if target in refs:
+            continue
+        path = _resolve_reply_target(target, tmp_dir, working_dir, additional_dirs)
+        if path is None:
+            continue
+        filename = _archive_image_file(session_dir, path)
+        if filename:
+            refs[target] = filename
+    return refs
+
+
+def _resolve_reply_target(
+    target: str,
+    tmp_dir: Path,
+    working_dir: Path | None,
+    additional_dirs: Sequence[Path] | None,
+) -> Path | None:
+    """The host path a reply's markdown image target names, or ``None``.
+
+    ``/tmp/...`` is the session's own scratch dir, except when the workspace
+    itself lives under ``/tmp``: then the real workspace path wins (the tools
+    see it that way too). Anything else is a workspace path resolved like the
+    file tools do, so it must stay inside the working dir or one of the
+    additional dirs (a path needing a permission prompt is not archived -- the
+    reference keeps pointing at the file).
+    """
+    if target.startswith("//") or _SCHEME_RE.match(target):
+        return None
+    if target.startswith("/tmp/"):
+        rel = target[len("/tmp/"):]
+        if not rel or ".." in Path(rel).parts:
+            return None
+        workspace = _workspace_picture(target, working_dir, additional_dirs)
+        if workspace is not None:
+            return workspace
+        return (tmp_dir / rel).resolve()
+    return _workspace_picture(target, working_dir, additional_dirs)
+
+
+def _workspace_picture(
+    target: str,
+    working_dir: Path | None,
+    additional_dirs: Sequence[Path] | None,
+) -> Path | None:
+    """A target inside the workspace / additional dirs, or ``None``."""
+    if working_dir is None:
+        return None
+    dirs = list(additional_dirs or ())
+    path, error, permission = resolve_file_path(target, Path(working_dir), dirs)
+    if error or permission or path is None:
+        return None
+    roots = [Path(working_dir), *dirs]
+    if not any(path.is_relative_to(root.resolve()) for root in roots):
+        return None
+    return path
+
+
+def _archive_image_file(session_dir: Path, path: Path) -> str | None:
+    """Copy one picture into ``images/``; returns its content-hash name."""
+    if not path.is_file() or path.suffix.lower() not in RASTER_IMAGE_EXTS:
+        return None
+    try:
+        if path.stat().st_size > MAX_IMAGE_SIZE:
+            return None
+        data = path.read_bytes()
+    except OSError:
+        return None
+    normalized = normalize_image(data, ext_to_mime(path.suffix))
+    if normalized is None:
+        return None
+    data, mime_type = normalized
+    images_dir = session_dir / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{hashlib.sha256(data).hexdigest()[:12]}{image_ext(mime_type)}"
+    stored = images_dir / filename
+    if not stored.is_file():
+        stored.write_bytes(data)
+    stage_scratch_copy(session_dir, filename, data)
+    return filename

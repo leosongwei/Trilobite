@@ -76,7 +76,7 @@ Vue 3 + TypeScript，构建后输出到 `src/trilobite/static/`，由 FastAPI �
 
 ## VLM 图片输入
 
-`config.yaml` 设 `enable_vl: true` 开启。开启后前端出现图片按钮（多选 + 粘贴 + 缩略图 + lightbox）；用户消息图片以元数据存于 `session_dir/images/`、作为 OpenAI 兼容 `image_url` content part 发送。`read` 工具读到图片时返回 `<image/>` marker 并把图片挂到触发该调用的 user 消息上，下轮 LLM 可见。关闭后新图片不保存、旧图片不进 LLM 请求但保留在持久化历史。仅主 session 显示按钮、运行中禁用。回复正文里写标准 markdown 图片（`![caption](/tmp/x.png)`）就能把会话 `/tmp` 下的图展示给用户：前端把 `/tmp/...` 目标改写成 `GET /api/sessions/{name}/tmp/{path}`（只 serve 该会话自己 `/tmp` 下的栅格图；`/api/*` 一律 `no-store`，覆盖同名文件不会显示旧图），系统提示词的 `IMAGE_REPLY_PROMPT` 告知模型可以这么写。正文图片按比例 cap 到所在框的一半（`max-width: 50%` + `max-height: 50vh`），点开看原图。详见 `doc/product/vlm.md`。
+`config.yaml` 设 `enable_vl: true` 开启。开启后前端出现图片按钮（多选 + 粘贴 + 缩略图 + lightbox）；用户消息图片以元数据存于 `session_dir/images/`、作为 OpenAI 兼容 `image_url` content part 发送。`read` 工具读到图片时返回 `<image/>` marker 并把图片挂到触发该调用的 user 消息上，下轮 LLM 可见。关闭后新图片不保存、旧图片不进 LLM 请求但保留在持久化历史。仅主 session 显示按钮、运行中禁用。回复正文里写标准 markdown 图片（`![caption](/tmp/x.png)`，或项目里的 `![caption](docs/x.png)`）就能把会话里的图展示给用户：回合定稿时把回复引用的会话图片按内容哈希存档进会话 `images/`（`image_refs`，历史与导出因此始终显示当时那张图），前端渲染时命中的指向 `GET /api/sessions/{name}/images/<hash>.<ext>`，未命中的把不带 scheme 的路径改写成 `GET /api/sessions/{name}/fs/image?path=...`（`/tmp` 是会话 scratch，其余按工作区解析，与文件管理器的图片查看同一端点；`/api/*` 一律 `no-store`），系统提示词的 `IMAGE_REPLY_PROMPT` 告知模型可以这么写。正文图片按比例 cap 到所在框的一半（`max-width: 50%` + `max-height: 50vh`），点开看原图。详见 `doc/product/vlm.md`。
 
 ## 文件访问权限
 

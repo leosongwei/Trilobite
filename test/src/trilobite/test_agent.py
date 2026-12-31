@@ -10,14 +10,18 @@ subclass changed.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from pathlib import Path
+
+from PIL import Image as PILImage
 
 from helpers import (
     drain,
     event_types,
     first_event,
     models_of,
+    PNG_BYTES,
     run_and_collect,
     tool_names,
     users_of,
@@ -25,9 +29,17 @@ from helpers import (
     wait_for_idle,
 )
 from src.trilobite.agent import Agent
-from src.trilobite.messages import CompactMarker, ModelMessage, SystemMessage, UserMessage
+from src.trilobite.image_storage import save_image
+from src.trilobite.messages import (
+    CompactMarker,
+    ModelMessage,
+    SystemMessage,
+    UserMessage,
+    message_from_storage,
+)
 from src.trilobite.permission import AgentPermission, PrimaryPermission
 from src.trilobite.prompts import IMAGE_READ_PROMPT
+from src.trilobite.sandbox import session_tmp_dir
 
 
 class _StubAgent(Agent):
@@ -134,6 +146,52 @@ class TestAgent:
         assert request["model"] == "test-model"
         assert request["messages"][0]["role"] == "system"
         assert request["messages"][-1] == {"role": "user", "content": "hi"}
+
+    async def test_reply_pictures_are_archived_from_the_scratch_dir(
+        self, make_agent, llm
+    ):
+        agent = stub_agent(make_agent)
+        scratch = session_tmp_dir(agent.session_dir)
+        scratch.mkdir(parents=True, exist_ok=True)
+        buf = io.BytesIO()
+        PILImage.new("RGB", (4, 4), (200, 30, 40)).save(buf, format="PNG")
+        picture = buf.getvalue()
+        (scratch / "chart.png").write_bytes(picture)
+
+        llm.text("here it is ![chart](/tmp/chart.png)", usage=5)
+        events = await run_and_collect(agent, "draw a chart")
+
+        refs = first_event(events, "turn_images")["image_refs"]
+        filename = refs["/tmp/chart.png"]
+        assert (agent.session_dir / "images" / filename).read_bytes() == picture
+
+        model = agent.history.raw[-1]
+        assert isinstance(model, ModelMessage)
+        assert model.image_refs == refs
+        # The mapping survives a save/load round trip and reaches the frontend,
+        # while the API projection keeps the text the model wrote.
+        assert message_from_storage(model.to_storage_dict()).image_refs == refs
+        assert model.to_frontend_dicts()[0]["image_refs"] == refs
+        api = model.to_api_dicts()[0]
+        assert "image_refs" not in api
+        assert "![chart](/tmp/chart.png)" in api["content"]
+
+    async def test_reply_pictures_are_archived_from_the_workspace(
+        self, make_agent, llm
+    ):
+        agent = stub_agent(make_agent)
+        (Path(agent.working_dir) / "pics").mkdir(parents=True, exist_ok=True)
+        buf = io.BytesIO()
+        PILImage.new("RGB", (4, 4), (30, 40, 200)).save(buf, format="PNG")
+        picture = buf.getvalue()
+        (Path(agent.working_dir) / "pics" / "chart.png").write_bytes(picture)
+
+        llm.text("here it is ![chart](pics/chart.png)", usage=5)
+        events = await run_and_collect(agent, "draw a chart")
+
+        refs = first_event(events, "turn_images")["image_refs"]
+        filename = refs["pics/chart.png"]
+        assert (agent.session_dir / "images" / filename).read_bytes() == picture
 
     async def test_tool_call_runs_and_its_result_is_fed_back(self, make_agent, llm):
         agent = stub_agent(make_agent)
@@ -257,6 +315,36 @@ class TestAgent:
         assert agent.history.raw[-1].content == "steered answer"
         second = json.dumps(llm.requests[1]["messages"], ensure_ascii=False)
         assert "answer me too" in second
+
+    async def test_steer_carries_image_attachments_into_the_next_turn(
+        self, make_agent, llm, config
+    ):
+        config["models"][0]["enable_vl"] = True
+        agent = stub_agent(make_agent)
+        image = save_image(agent.session_dir, PNG_BYTES, "image/png", "shot.png")
+        assert image is not None
+        llm.tool_calls([("bash", {"command": "sleep 0.2"})])
+        llm.text("saw the picture")
+
+        queue, _ = await agent.attach_subscriber()
+        await agent.start("run a command")
+        await wait_for_event(queue, "tool_start")
+        await agent.steer("look at this", images=[image])
+        await wait_for_idle(agent)
+        events = await drain(queue)
+        agent.detach_subscriber(queue)
+
+        steer_event = first_event(events, "user")
+        assert steer_event["images"] == [image.to_frontend_dict()]
+        assert users_of(agent)[-1].images == [image]
+        parts = [
+            part
+            for msg in llm.requests[1]["messages"]
+            if isinstance(msg.get("content"), list)
+            for part in msg["content"]
+            if part.get("type") == "image_url"
+        ]
+        assert len(parts) == 1
 
     async def test_cancel_hard_stops_the_run(self, make_agent, llm):
         agent = stub_agent(make_agent)

@@ -28,7 +28,7 @@ per-session 事件总线，维护：
 
 ### Agent (`src/trilobite/agent.py`)
 
-* `start(message)` / `steer(message)`：async，都 append 一条 user 消息并发 `user` 事件。`start` 停机时调用，启动新 run task；`steer` 仅 run 进行中调用，消息直接落 history，run 循环在下一个 turn 边界（续跑判断）拾取。
+* `start(message, images)` / `steer(message, images)`：async，都 append 一条 user 消息（含可选图片附件）并发 `user` 事件（带 `images`）。`start` 停机时调用，启动新 run task；`steer` 仅 run 进行中调用，消息直接落 history，run 循环在下一个 turn 边界（续跑判断）拾取。
 * `run()`：不再接收 queue 参数，通过 `send_stream_event` → `broker.publish` 广播；run 结束在 `finally` 中兜底清除 running 标志。
 * 工具批执行在 `ToolRunner`（`src/trilobite/agent_tools.py`）：`Agent.run()` 只拿到一个 `BatchOutcome`（是否关了 WI）；虚拟工具按名查 `virtual_tools()` 表，其余工具落到 `execute_tool`。
 * **流式回合统一重试**：任意 HTTP 错误、流无完成信号断开（无 `[DONE]`/finish reason）、或空完成（无 content 且无 tool_calls）都走同一重试循环（`ModelClient.stream_turn`，`src/trilobite/model_client.py`）——丢弃本回合部分输出、重发相同请求，每次重试广播 `status` 横幅（含异常原因）+ `turn_restart` 事件，上限 `max_stream_retries`（默认 10，含首次）。详见 [llm_transport.md](./llm_transport.md)。
@@ -38,7 +38,7 @@ per-session 事件总线，维护：
 
 ### 端点 (`src/trilobite/server.py`)
 
-* `POST /api/sessions/{id}/message`：running 则 steer 返回 `{status:"steered"}`，否则 start 返回 `{status:"started"}`。**不返回流**。
+* `POST /api/sessions/{id}/message`：running 则 steer 返回 `{status:"steered"}`，否则 start 返回 `{status:"started"}`。**不返回流**。附件保存（及 `enable_vl` 关闭时丢弃新附件）对 start / steer 一视同仁。
 * `GET /api/sessions/{id}/stream`：SSE 订阅。连接时发 `init`，随后持续推送事件，空闲时发 `: keepalive` 心跳；`done/cancelled/error` 后保持连接以等待下一个 run。响应带 `Cache-Control: no-store`（所有 `/api/*` 响应均禁止缓存，避免浏览器启发式缓存中断的流）。
 
 ## SSE 事件协议
@@ -46,10 +46,11 @@ per-session 事件总线，维护：
 | 事件 | 字段 | 说明 |
 |---|---|---|
 | `init` | `history, is_running, token_count, max_context_tokens, additional_dirs` | 连接时首发，前端据此重建对话与状态 |
-| `user` | `id, text, user_seq` | 用户消息（start/steer 时发），前端据此渲染用户气泡；`id` 为该消息的消息 id（revert 用），`user_seq` 为在真实 user 消息中的序号 |
+| `user` | `id, text, images, user_seq` | 用户消息（start/steer 时发），前端据此渲染用户气泡；`id` 为该消息的消息 id（revert 用），`images` 为附件元数据列表（无图时缺省），`user_seq` 为在真实 user 消息中的序号 |
 | `user_edit` | `message_id, text` | revert 编辑尚未被模型读取的 steer 消息时发（消息已在 history 但模型未读到），前端按 `message_id` 就地更新对应 user 气泡 |
 | `turn` | -- | 一个 LLM 回合开始，置 `is_running=true` |
 | `turn_restart` | -- | 流式回合失败重试：丢弃本回合已流出的部分输出（坏思维链/截断正文/工具片段），开启新的回合泡泡，`is_running` 不变 |
+| `turn_images` | `image_refs` | 本回合正文引用的 `/tmp/...` 图片已存档进会话 `images/`，`image_refs` 为 `{路径: 哈希文件名}`（见 [vlm.md](./vlm.md)），前端据此把实时视图切到存档 URL |
 | `thinking` | `text` | 思考增量 |
 | `text` | `text` | 正文增量 |
 | `tool_stream` | `tool_name, args, complete` | 工具参数流式 |
@@ -130,7 +131,8 @@ per-session 事件总线，维护：
 
 只有 assistant 正文走 `renderMarkdown` → `v-html` → MathJax 的完整链路：
 
-* `renderMarkdown`（`markdown.ts`）先把 `$$…$$`/`$…$` 提取成占位符保护起来，`marked` 转完 HTML 再还原成 MathJax 风格的 `\[…\]`/`\(…\)`，避免被 marked 破坏。第二个参数 `{imageSrc}` 是给图片目标的解析器（`TurnBlock` 用它把回复里指向会话 `/tmp` 的 markdown 图片接到 `GET /api/sessions/{name}/tmp/{path}`，见 `doc/product/vlm.md`），不传则图片按原样渲染。
+* `renderMarkdown`（`markdown.ts`）先把 `$$…$$`/`$…$` 提取成占位符保护起来，`marked` 转完 HTML 再还原成 MathJax 风格的 `\[…\]`/`\(…\)`，避免被 marked 破坏。第二个参数 `{imageSrc}` 是给图片目标的解析器（`TurnBlock` 用它把回复里指向会话的 markdown 图片接到会话的图片端点——已存档的走 `GET /api/sessions/{name}/images/{文件名}`，其余走 `GET /api/sessions/{name}/fs/image?path=`，见 `doc/product/vlm.md`），不传则图片按原样渲染。
+* 删除线只认成对的 `~~`：GFM 还允许单个 `~` 作分隔符，于是正文里当普通字符用的 `~`（区间 `3~5 个……1~2 秒`、路径 `在~/.config 和 ~/dev 下`）会被配成一对，把中间一大段文字整片划掉。`markdown.ts` 用一个 `marked` 的 `del` 分词器（只在 `src` 以 `~~` 开头时放行给 marked 自带的实现，其余返回 `undefined` 让 `~` 落回普通文本）关掉单 `~` 删除线。
 * MathJax（`mathjax.ts` 的 `typesetMath`）在已渲染的 DOM 上把分隔符渲染成 CHTML 公式。**作用域只限 `.markdown-body` 元素**（即 assistant 正文），由 `ChatView` 在每次 typeset 前用 `querySelectorAll('.markdown-body')` 收集目标传入，而**不是**整个 `chat` 容器。
 * 之所以收窄作用域：工具调用小标题（`[bash: echo $HOME]`、`[grep: foo$]`）、思考块、用户消息、diff 文本都是纯文本插值（`{{ }}`，不走 markdown），其中的 `$` 若被 MathJax 扫到会被误判为内联公式分隔符而错乱渲染。收窄到正文后这些区域不再被数学化。
 * 流式输出时 `v-html` 会随每个 delta 重设 `innerHTML` 覆盖掉刚渲染的 `<mjx-container>`，而 MathJax 内部仍保留旧节点状态导致后续 typeset 静默失败（公式"闪一下就消失"），因此流式期间（`isStreaming`）跳过 typeset，等流结束再统一渲染。

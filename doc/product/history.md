@@ -16,7 +16,7 @@ SystemMessage(content)                      # system 消息（初始 prompt 或�
 CompactMarker()                             # 压缩边界：纯标记，不带内容；其后跟一条重建的 SystemMessage
 UserMessage(content, compact_summary=False, is_compact_prompt=False, is_mode_notification=False, images=[]) # 用户输入；is_mode_notification 为遗留字段（旧历史中的模式通知），仅读取
   └─ Image(filename, mime_type, original_name)  # 图片附件：文件存于 sessions/<id>/images/，历史里只存元数据
-ModelMessage(think, content, tool_calls)    # 一次模型响应；think 为思维链（API 里叫 reasoning_content）
+ModelMessage(think, content, tool_calls, image_refs)    # 一次模型响应；think 为思维链（API 里叫 reasoning_content）；image_refs 是正文引用的 `/tmp/...` 图片对应的存档文件名（`{路径: <hash>.<ext>}`，只在存储与前端投影里，不进 API，见 [vlm.md](./vlm.md)）
   └─ ToolCall(id, name, arguments)          # 一次工具调用；id 是 API 生成的 call_xxx（区别于消息 _id）
 ToolResults(results)                        # 一批工具调用的结果，紧跟其 ModelMessage
   └─ ToolResult(tool_call_id, content, diff) # diff 仅 edit 工具、仅供前端
@@ -136,7 +136,7 @@ if not (_pending_tool_results or has_unread_user or _force_run):
 
 ## Steering（运行中追加消息）
 
-`steer()` 直接 `append` 一个 `UserMessage` 到 history 并发 `user` 事件（事件带 `id` 和 `user_seq`）。由于 steer 只在 `is_running()` 时被调用（停机时走 `start`），run 循环正活着，下一个续跑判断会检测到这条未读消息并跑一轮让模型响应。
+`steer()` 直接 `append` 一个 `UserMessage`（可带图片附件，与 `start()` 同形）到 history 并发 `user` 事件（事件带 `id`、`images` 和 `user_seq`）。由于 steer 只在 `is_running()` 时被调用（停机时走 `start`），run 循环正活着，下一个续跑判断会检测到这条未读消息并跑一轮让模型响应。
 
 因为 `insert_result` 把所有结果插在**开放模型之后、任何 user 之前**（结果先到则创建条目、steer 追加在其后；steer 先到则结果插入其前），steer 物理上总是落在整批结果之后，不可能插进 `model(tool_calls)` 与其结果之间——这是扁平模型的核心收益，由 MessageList 原语保证。
 

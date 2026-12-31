@@ -209,16 +209,19 @@ files there.
 """
 
 #: Injected in both modes: the chat window renders markdown images, so a reply
-#: can show the user a picture that lives in the session's scratch dir.
+#: can show the user a picture that lives in the session's scratch dir or
+#: workspace.
 IMAGE_REPLY_PROMPT = """# Showing pictures in your reply
 
 The chat window renders your reply as markdown, images included: write
 `![caption](/tmp/<file>.png)` in your text and the user sees the picture -- a
-screenshot you took, a chart you generated, an illustration you produced. Only
-paths under `/tmp` (this session's scratch dir) are served, and only PNG /
-JPEG / GIF / WebP; the file has to still be there while the user reads the
-reply. Reach for it when a picture says something words cannot; do not point
-markdown at files in the working directory (the file manager opens those).
+screenshot you took, a chart you generated, an illustration you produced. A
+picture that lives in the project works too: `![caption](docs/chart.png)` (a
+path relative to the working directory, or its absolute path). `/tmp` paths
+are the session's scratch dir, other paths are resolved in the session's
+workspace; only picture formats a browser displays are served, and the picture
+is archived with the reply so it keeps showing what you pointed at. Reach for
+it when a picture says something words cannot.
 """
 
 

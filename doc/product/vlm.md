@@ -49,14 +49,25 @@ models:
 
 ## 回复里展示图片
 
-模型在回复正文里写标准 markdown 图片，就能把会话 `/tmp` 下的图片展示给用户：`![caption](/tmp/chart.png)`（自己截的图、生成的图表，也包括 `/tmp/images/<hash>.<ext>` 这些已存档的图）。
+模型在回复正文里写标准 markdown 图片，就能把会话里的图片展示给用户：`![caption](/tmp/chart.png)`（自己截的图、生成的图表，也包括 `/tmp/images/<hash>.<ext>` 这些已存档的图），或者项目文件夹里的图 `![caption](docs/chart.png)`（相对工作目录的路径，或它的绝对路径）。
 
-- 解析在前端渲染层：`renderMarkdown(text, {imageSrc})`（`utils/markdown.ts`）在渲染 `<img>` 时把目标交给解析器，`TurnBlock.vue` 传的解析器由 `api.ts` 的 `sessionTmpImageSrc` 提供——只改写 `/tmp/...`（指向 `GET /api/sessions/{name}/tmp/{path}`），其余目标（http 链接等）原样渲染。`imageSrc` 是可选参数，文件管理器的预览等其它调用点不带它就一切照旧。
-- 该端点只 serve **这个会话自己那份 `/tmp`**（`sandbox.session_tmp_dir`：开沙箱是会话 `tmp/`，关沙箱是宿主 `/tmp`，与模型看见的路径同源）里的图片文件（png / jpg / jpeg / gif / webp）；`..` 越出该目录直接 400，非图片后缀 400。
-- **缓存**：图片 URL 只带路径、不带内容哈希（模型可以反复覆盖同一个文件名），所以不靠 URL 区分版本，而是所有 `/api/*` 响应都带 `Cache-Control: no-store`——重新生成的 `/tmp/chart.png` 下一轮直接显示新内容，不会命中旧图缓存。
-- 提示词：`prompts.py` 的 `IMAGE_REPLY_PROMPT` 在 `enable_vl` 两种模式下都注入，告知模型可以这么写、只解析 `/tmp`、限四种栅格格式（SVG 不 serve：直接打开会执行脚本）。
-- 导出会话时这些图片一并取回写进 `source/images/`（归档名 `tmp-<序号>-<原文件名>`，导出页面离线也能看），见 `doc/product/export.md`。
+- 解析在前端渲染层：`renderMarkdown(text, {imageSrc})`（`utils/markdown.ts`）在渲染 `<img>` 时把目标交给解析器，`TurnBlock.vue` 传的解析器查过存档表 `image_refs`（命中的走 `GET /api/sessions/{name}/images/<文件名>`，见下节）后落到 `api.ts` 的 `sessionImageSrc`——凡是不带 scheme 的路径（`/tmp/...` 与项目里的相对/绝对路径）都改写成 `GET /api/sessions/{name}/fs/image?path=<目标>`，其余目标（http 链接、data URI、锚点）原样渲染。`imageSrc` 是可选参数，文件管理器的预览等其它调用点不带它就照旧。
+- `fs/image` 与文件管理器图片查看共用（`_fs_resolve`）：路径按模型看见的方式解析——`/tmp/...` 是会话的 scratch（开沙箱是会话 `tmp/`，关沙箱是宿主 `/tmp`，工作区本身在 `/tmp` 下时不做映射），其余相对路径落在工作目录、绝对路径须在工作区 / 授权目录内；越界或敏感文件 400，非图片后缀 400（白名单与文件管理器一致，SVG 带沙箱 CSP）。
+- **缓存**：未存档的图片 URL 只带路径、不带内容哈希，靠所有 `/api/*` 响应的 `Cache-Control: no-store` 兜底；存档过的图片用内容哈希命名的 URL（见下节）。
+- 提示词：`prompts.py` 的 `IMAGE_REPLY_PROMPT` 在 `enable_vl` 两种模式下都注入，告知模型可以这么写（`/tmp` 或项目路径）、只 serve 浏览器能显示的图片格式。
+- 导出会话时这些图片一并取回写进 `source/images/`（已存档的沿用哈希文件名，未存档的按 `img-<序号>-<原文件名>`，导出页面离线也能看），见 `doc/product/export.md`。
 - **尺寸上限**：正文里的图片按比例缩到**一半**——`max-width: 50%`（所在框，也就是聊天列宽的一半）与 `max-height: 50vh`，两张图各自封顶后取更受限的一边，所以两屏高的长截图缩完正好半个聊天框高、不会被拉得吞掉整屏。点击图片弹出深色遮罩看原图（点遮罩任意处关闭）。导出页的 `body` 就是正文框（`max-width: 1000px`），用的是同一套上限。
+
+## 回复图片的存档
+
+回复正文里的图片路径是**可变的**：同一个 `/tmp` 文件名下一轮可能被写成完全不同的字节，工作区里的图片文件也可能被改掉，同一个路径还可能被两条回复分别引用 —— 直接按路径 serve 会让历史里的旧消息显示新图。所以回复定稿时就把引用到的图片**存档**进会话的图片文件夹：
+
+- 回合流式结束后（工具还没跑之前，`Agent._archive_turn_images`）扫描回复正文里的 markdown 图片目标，凡是指向**存在**的栅格图（png / jpg / jpeg / gif / webp）——本会话 `/tmp` 下的，或工作区 / 授权目录内的——就把它拷进会话的 `images/`（`image_storage.archive_reply_images`）。存储仍是内容寻址（`<sha256前12位>.<ext>`，必要时归一化为 API 支持的格式）：字节相同就复用已有文件，不同就得到新文件名。
+- 消息记住这次解析的结果：`ModelMessage.image_refs` = `{"docs/chart.png": "<hash>.<ext>"}`（键是回复里写的那个目标原样）。它存在 `history.json`、投影给前端（`image_refs`），但**不进 API 投影** —— 模型看到的正文仍是它自己写的路径。
+- 前端渲染回复的 markdown 图片时先查这张表（`TurnBlock.vue`）：命中就指向 `GET /api/sessions/{name}/images/{文件名}`（`api.ts` 的 `sessionImageUrl`），否则走 `fs/image` 端点。哈希命名的 URL 内容不变即 URL 不变、内容变了 URL 必变，所以浏览器缓存永远不会把旧图当新图显示，重新渲染老消息也仍是当时的图片。
+- **实时视图**：存档发生在回合定稿的瞬间，随后 agent 广播 `turn_images` 事件（`image_refs`），流式中的这一回合立刻切到存档 URL。
+- 找不到文件、越出会话可访问的目录（工作区 + 授权目录 + 本会话 `/tmp`）、非图片、超限或无法归一化的目标直接跳过，那个引用继续走 `fs/image` 端点（此时靠所有 `/api/*` 响应的 `Cache-Control: no-store` 避免命中旧图）。旧历史里没有 `image_refs` 的消息同理。
+- 导出：存档过的回复图片按普通附件处理（归档名就是它的哈希文件名），未存档的走 `fs/image` 抓取。
 
 ## 前端行为
 
@@ -67,11 +78,11 @@ models:
 - 已发送的消息里，图片显示在文字下方（换行）。
 - 编辑重发带图消息时，编辑区展示原图缩略图：可删除任一旧图、可新上传追加（"+" 按钮或直接在编辑框内 Ctrl+V 粘贴剪切板图片）；确认后按列表保存（保留的旧图以文件名引用，无需重传字节）。编辑对话框仅在当前模型支持视觉时提供上传入口。
 - 点击消息中的图片会弹出深色遮罩层，居中显示大图；点击遮罩背景或按 `Esc` 关闭，右上角有 ✕ 按钮。
-- 仅主 session（非 subagent）显示图片按钮；运行中禁用。
+- 仅主 session（非 subagent）显示图片按钮；**运行中（steering）同样可用**（按钮不置灰、粘贴照样收图）。
 
 ## 后端行为
 
-- `/api/sessions/{id}/message` 接收 `message` 和可选的 `images` 数组。
+- `/api/sessions/{id}/message` 接收 `message` 和可选的 `images` 数组；附件保存与 `enable_vl` 判断在 start / steer 两条路径上共用——运行中发送即 steering，图片随这条 user 消息一起进历史（`steer()` 与 `start()` 同形），下一个 turn 的模型就能看到。压缩期间到达的带图 steering 被 re-append 到 compact marker 之后时，图片一并保留。
 - 图片写入 `sessions/<id>/images/<hash>.ext`，`hash` 是文件内容 SHA256 的前 12 位十六进制字符。
 - `UserMessage` 保存 `Image` 元数据，历史文件只引用文件名，不内嵌 base64。
 - `History.get_api_messages(image_dir=..., enable_vl=...)` 在构造 LLM 请求时把图片编码为 OpenAI 兼容的 `image_url` content part（每张图前面另有一条 `<image path=.../>` 标记，见下节）。
@@ -86,11 +97,11 @@ models:
 | 文件 | 说明 |
 |------|------|
 | `src/trilobite/config.py` | `enable_vl`、`low_quality_images` 默认配置 |
-| `src/trilobite/image_storage.py` | `save_image` 存储、`normalize_image` 格式归一化（resvg 栅格化 / PNG-JPEG 择优压缩）、`transcode_image` quality-92 JPEG 转码 |
+| `src/trilobite/image_storage.py` | `save_image` 存储、`archive_scratch_images`（回复引用图片的存档）、`normalize_image` 格式归一化（resvg 栅格化 / PNG-JPEG 择优压缩）、`transcode_image` quality-92 JPEG 转码 |
 | `src/trilobite/messages.py` | `Image` 类、`UserMessage` 图文支持 |
 | `src/trilobite/history.py` | `get_api_messages` 带 `image_dir` 参数 |
 | `src/trilobite/agent.py` | `start()`/`revert()` 接收图片、`attach_subscriber` 透传 `enable_vl` |
 | `src/trilobite/server.py` | 图片上传、图片读取 endpoint |
 | `frontend/src/components/ChatInput.vue` | 图片按钮与上传 |
 | `frontend/src/components/UserMessage.vue` | 图片渲染与编辑增减 |
-| `frontend/src/store.ts` | 图片元数据透传；`enableVl` 由会话模型 × 模型列表派生 |
+| `frontend/src/store.ts` | 图片元数据透传、`turn_images` 事件写入 `imageRefs`；`enableVl` 由会话模型 × 模型列表派生 |

@@ -337,36 +337,53 @@ export async function getHistory(id: string): Promise<HistoryMessage[]> {
   return res.json()
 }
 
+/**
+ * URL of a picture in the session's content-addressed image store. The file
+ * name carries the content hash, so a picture that changed gets a new URL and
+ * can never be shown from a stale cache entry.
+ */
+export function sessionImageUrl(id: string, filename: string): string {
+  return `/api/sessions/${encode(id)}/images/${encodeURIComponent(filename)}`
+}
+
 // Raw bytes of a stored session image, used by the HTML export to copy the
 // pictures into the archive (the live chat only needs the URL as an <img src>).
 export function getImage(id: string, filename: string): Promise<Response> {
-  return authFetch(`/api/sessions/${encode(id)}/images/${encodeURIComponent(filename)}`)
+  return authFetch(sessionImageUrl(id, filename))
 }
 
 /**
- * URL of a file in the session's scratch directory -- the `/tmp` the model
- * writes to and refers to by that path. `relPath` is relative to that dir.
+ * The path inside the session a markdown image target names, or `null` when
+ * the browser can load the target itself (http links, data URIs, anchors).
+ * The model writes its scratch dir as `/tmp/...` and project files relative to
+ * the working dir or by absolute path; all of them are resolved by the session.
  */
-export function sessionTmpUrl(id: string, relPath: string): string {
-  const path = relPath.split('/').map(encodeURIComponent).join('/')
-  return `/api/sessions/${encode(id)}/tmp/${path}`
-}
-
-/** Raw bytes of a scratch-dir file (the HTML export copies them too). */
-export function getTmpImage(id: string, relPath: string): Promise<Response> {
-  return authFetch(sessionTmpUrl(id, relPath))
-}
-
-/**
- * Resolve a markdown image target the model wrote in a reply. The `/tmp/...`
- * path it knows is only meaningful inside the session, so it is rewritten to
- * the endpoint serving that scratch dir; anything else is left as written.
- */
-export function sessionTmpImageSrc(session: string | null, src: string): string | null {
+export function sessionImagePath(src: string): string | null {
   const path = src.trim()
-  if (!session || !path.startsWith('/tmp/')) return null
-  const rel = path.slice('/tmp/'.length)
-  return rel ? sessionTmpUrl(session, rel) : null
+  if (!path || path.startsWith('//') || path.startsWith('#')) return null
+  // A scheme (http:, https:, data:, ...) means no session lookup.
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path)) return null
+  return path
+}
+
+/** URL serving a picture file of the session (its scratch dir or workspace). */
+export function sessionFsImageUrl(id: string, path: string): string {
+  return `/api/sessions/${encode(id)}/fs/image?path=${encodeURIComponent(path)}`
+}
+
+/** Raw bytes of a picture a reply pointed at (the HTML export copies them too). */
+export function getSessionImage(id: string, path: string): Promise<Response> {
+  return authFetch(sessionFsImageUrl(id, path))
+}
+
+/**
+ * Resolve a markdown image target the model wrote in a reply to a URL the page
+ * can load; `null` keeps the target as written.
+ */
+export function sessionImageSrc(session: string | null, src: string): string | null {
+  const path = sessionImagePath(src)
+  if (!session || !path) return null
+  return sessionFsImageUrl(session, path)
 }
 
 export async function* subscribeStream(
@@ -465,8 +482,7 @@ export function getFileDiff(id: string, path: string, base: string): Promise<FsD
 // an <img> src: the auth cookie rides along, and `v` busts the (no-store)
 // response whenever the file changed on disk.
 export function fileImageUrl(id: string, path: string, v: number): string {
-  const params = new URLSearchParams({ path, v: String(v) })
-  return `/api/sessions/${encode(id)}/fs/image?${params}`
+  return `${sessionFsImageUrl(id, path)}&v=${v}`
 }
 
 export function saveFile(id: string, path: string, content: string): Promise<{ ok: boolean }> {

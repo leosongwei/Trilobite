@@ -56,6 +56,7 @@ export type SSEEvent =
   | { type: 'user_edit'; message_id: string; text: string; images?: ImageMeta[] | null }
   | { type: 'turn' }
   | { type: 'turn_restart' }
+  | { type: 'turn_images'; image_refs: Record<string, string> }
   | { type: 'compact' }
   | { type: 'thinking'; text: string }
   | { type: 'text'; text: string }
@@ -97,6 +98,8 @@ export interface HistoryMessage {
   images?: ImageMeta[]
   reasoning_content?: string
   tool_calls?: ToolCall[]
+  /** Archived copies of the pictures the reply points at: `/tmp/x.png` -> `<hash>.ext`. */
+  image_refs?: Record<string, string>
   tool_call_id?: string
   compact_marker?: boolean
   compact_summary?: boolean
@@ -202,6 +205,8 @@ export interface TurnItem {
   thinking: string
   text: string
   tools: ToolDisplay[]
+  /** Archived copies of the pictures the reply points at: `/tmp/x.png` -> `<hash>.ext`. */
+  imageRefs?: Record<string, string>
 }
 
 export interface ErrorItem {

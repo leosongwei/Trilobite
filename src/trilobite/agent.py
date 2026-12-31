@@ -18,6 +18,7 @@ from src.trilobite.agent_tools import ToolRunner
 from src.trilobite.broker import StreamBroker
 from src.trilobite.compaction import should_compact, build_compact_prompt
 from src.trilobite.history import MessageList, TurnsView
+from src.trilobite.image_storage import archive_reply_images
 from src.trilobite.model_client import ModelClient
 from src.trilobite.messages import (
     CompactMarker,
@@ -705,7 +706,7 @@ class Agent(ABC):
                 return True
         return False
 
-    def _collect_pending_steers(self) -> list[str]:
+    def _collect_pending_steers(self) -> list[UserMessage]:
         """Real user messages that arrived after the compact prompt.
 
         During a compact turn the user may steer; those messages land after the
@@ -725,12 +726,12 @@ class Agent(ABC):
         if prompt_idx < 0:
             return []
         return [
-            m.content for m in raw[prompt_idx + 1:]
+            m for m in raw[prompt_idx + 1:]
             if isinstance(m, UserMessage) and not m.compact_summary and not m.is_compact_prompt
             and not m.is_mode_notification
         ]
 
-    def _finalize_compaction(self, summary: str) -> list[str]:
+    def _finalize_compaction(self, summary: str) -> list[UserMessage]:
         """Rebuild the context after a compaction turn.
 
         Drops a contentless :class:`CompactMarker` (the API-context boundary),
@@ -860,6 +861,13 @@ class Agent(ABC):
                     "max_context_tokens": self.max_context_tokens,
                 })
 
+                # The reply's `/tmp/...` pictures are archived now (a later
+                # turn may overwrite those paths) and the live view switches
+                # to the archived copies.
+                self._archive_turn_images(model)
+                if model.image_refs:
+                    await self.send_stream_event({"type": "turn_images", "image_refs": model.image_refs})
+
                 self._log.info(
                     "TURN result content_len=%d thinking_len=%d tool_calls=%d token_count=%d",
                     len(model.content), len(model.think), len(model.tool_calls), self._token_count,
@@ -905,9 +913,14 @@ class Agent(ABC):
                     pending_steers = self._finalize_compaction(model.content)
                     for s in pending_steers:
                         user_seq = self._count_user_messages()
-                        user = UserMessage(s)
-                        self.history.append(user)
-                        await self.send_stream_event({"type": "user", "id": user._id, "text": s, "user_seq": user_seq})
+                        user = self.add_user_message(s.content, images=s.images or None)
+                        await self.send_stream_event({
+                            "type": "user",
+                            "id": user._id,
+                            "text": s.content,
+                            "images": [img.to_frontend_dict() for img in s.images] or None,
+                            "user_seq": user_seq,
+                        })
                     self.state.persist_token_count(self._token_count)
                     await self._broker.commit(len(self.history.raw))
                     await self.send_stream_event({"type": "compact"})
@@ -956,6 +969,7 @@ class Agent(ABC):
                 # tool-execution) is already in history.
                 if current_model is not None and not current_model_persisted:
                     if current_model.think or current_model.content or current_model.tool_calls:
+                        self._archive_turn_images(current_model)
                         self.history.save()
                     else:
                         self.history.remove(current_model)
@@ -989,6 +1003,7 @@ class Agent(ABC):
             # history stays clean.
             if current_model is not None:
                 if current_model.content or current_model.think or current_model.tool_calls:
+                    self._archive_turn_images(current_model)
                     self.history.save()
                     self._log.warning(
                         "RUN cancelled content_len=%d thinking_len=%d tool_calls=%d",
@@ -1039,7 +1054,7 @@ class Agent(ABC):
                 self._auto_slot_held = False
                 self._limiter.release()
 
-    async def steer(self, message: str):
+    async def steer(self, message: str, images: list[Image] | None = None):
         """Append a steering user message mid-run.
 
         The message goes straight into history (no queue): the run loop is
@@ -1048,9 +1063,14 @@ class Agent(ABC):
         never splitting tool_calls from their results.
         """
         user_seq = self._count_user_messages()
-        user = UserMessage(message)
-        self.history.append(user)
-        await self.send_stream_event({"type": "user", "id": user._id, "text": message, "user_seq": user_seq})
+        user = self.add_user_message(message, images=images)
+        await self.send_stream_event({
+            "type": "user",
+            "id": user._id,
+            "text": message,
+            "images": [img.to_frontend_dict() for img in (images or [])] or None,
+            "user_seq": user_seq,
+        })
 
     def add_user_message(self, message: str, images: list[Image] | None = None) -> UserMessage:
         user = UserMessage(message, images=images)
@@ -1258,6 +1278,24 @@ class Agent(ABC):
                 after=last_model,
             )
 
+    def _archive_turn_images(self, model: ModelMessage) -> None:
+        """Archive the session pictures a reply points at.
+
+        A reply embeds a picture by a path the model knows -- its session
+        scratch dir (``![chart](/tmp/chart.png)``) or a workspace file
+        (``![chart](docs/chart.png)``). Both can change after the fact (a later
+        turn overwrites the scratch name, an edit rewrites the file). The bytes
+        are copied into the session's content-addressed ``images/`` store and
+        the mapping is kept on the message (``image_refs``), so history always
+        renders the picture as it was when the reply was written.
+        """
+        model.image_refs = archive_reply_images(
+            self.session_dir,
+            model.content,
+            Path(self.working_dir),
+            self.all_additional_dirs,
+        )
+
     async def _summarize_and_exit(self) -> None:
         """Produce a final summary turn after an interrupt, then exit.
 
@@ -1281,6 +1319,7 @@ class Agent(ABC):
         await self._stream_turn(messages, None, model, require_content=False)
         if not model.content:
             model.content = "[no summary produced]"
+        self._archive_turn_images(model)
         self.history.save()
         self.history.close_model()
         self._final_state = "interrupted"

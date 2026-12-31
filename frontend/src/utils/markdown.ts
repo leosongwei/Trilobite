@@ -1,4 +1,4 @@
-import { marked, type Renderer } from 'marked'
+import { marked, Tokenizer, type Renderer } from 'marked'
 
 /** Rewrites a markdown image target; `null` keeps the one that was written. */
 export type ImageSrcResolver = (src: string) => string | null
@@ -6,8 +6,8 @@ export type ImageSrcResolver = (src: string) => string | null
 export interface MarkdownOptions {
   /**
    * Resolves image targets that mean nothing to the browser (`/tmp/chart.png`
-   * in a reply, `/tmp/<hash>.png` in a WI description) to a URL the page can
-   * load. Without it, targets are rendered as written.
+   * or `docs/chart.png` in a reply, `/tmp/<hash>.png` in a WI description) to a
+   * URL the page can load. Without it, targets are rendered as written.
    */
   imageSrc?: ImageSrcResolver
 }
@@ -48,6 +48,19 @@ marked.setOptions({
   renderer: buildRenderer(),
   breaks: true,
   gfm: true,
+})
+
+// GFM also lets a lone `~` delimit strikethrough, so ordinary prose with the
+// tilde used as `~` in ranges or paths ("3~5 个……1~2 秒", "在~/.config 和
+// ~/dev 下") gets struck through from one `~` to the next, spanning a long
+// stretch of text. Only `~~` opens strikethrough here; a lone `~` stays text.
+marked.use({
+  tokenizer: {
+    del(src, maskedSrc, prevChar = '') {
+      if (!src.startsWith('~~')) return undefined
+      return Tokenizer.prototype.del.call(this, src, maskedSrc, prevChar)
+    },
+  },
 })
 
 // LaTeX protection: replace math blocks with placeholders before markdown,
